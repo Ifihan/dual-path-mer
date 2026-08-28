@@ -114,7 +114,7 @@ def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_m
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
     weights = class_weights(manifest.loc[train_idx, "label"].tolist()).to(dev)
     crit = nn.CrossEntropyLoss(weight=weights)
-    stopper = EarlyStopping(cfg.patience)
+    stopper = EarlyStopping(cfg.patience, cfg.min_delta, cfg.overfit_window)
     val_uf1_hist = []
 
     for epoch in range(cfg.max_epochs):
