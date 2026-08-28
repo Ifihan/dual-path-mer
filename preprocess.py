@@ -45,15 +45,24 @@ class Aligner:
 
 
 def _tvl1():
-    return cv2.optflow.DualTVL1OpticalFlow_create()
+    # TV-L1 constructor across OpenCV builds; None if unavailable (e.g. no contrib module).
+    of = getattr(cv2, "optflow", None)
+    for owner, name in ((of, "DualTVL1OpticalFlow_create"), (of, "createOptFlow_DualTVL1"),
+                        (cv2, "DualTVL1OpticalFlow_create")):
+        if owner is not None and hasattr(owner, name):
+            return getattr(owner, name)()
+    return None
 
 
 def optical_flow(prev, nxt):
     # TV-L1 flow with Farneback fallback; returns HxWx2 (u, v).
-    try:
-        return _tvl1().calc(prev, nxt, None)
-    except cv2.error:
-        return cv2.calcOpticalFlowFarneback(prev, nxt, None, 0.5, 3, 15, 3, 5, 1.2, 0)
+    tv = _tvl1()
+    if tv is not None:
+        try:
+            return tv.calc(prev, nxt, None)
+        except cv2.error:
+            pass
+    return cv2.calcOpticalFlowFarneback(prev, nxt, None, 0.5, 3, 15, 3, 5, 1.2, 0)
 
 
 def optical_strain(flow):

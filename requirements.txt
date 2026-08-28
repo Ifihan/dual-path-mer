@@ -1,8 +1,8 @@
-dlib==20.0.1
-matplotlib==3.11.1
-numpy==2.5.2
-opencv-contrib-python==5.0.0.93
-openpyxl==3.1.5
-pandas==3.0.5
-scikit-learn==1.9.0
-torch==2.13.0
+torch>=2.0
+numpy>=1.24
+pandas>=1.5
+openpyxl>=3.1
+opencv-contrib-python>=4.7
+dlib>=19.24
+scikit-learn>=1.2
+matplotlib>=3.6
