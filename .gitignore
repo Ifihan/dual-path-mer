@@ -1,0 +1,21 @@
+# PDFs (proposal, papers)
+*.pdf
+
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# Large model weights (download separately)
+*.dat
+
+# Generated artifacts
+cache/
+results/
+checkpoints/
+
+# Dataset screenshots
+screenshots/
+
+# OS junk
+.DS_Store
