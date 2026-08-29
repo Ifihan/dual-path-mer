@@ -51,11 +51,12 @@ class Config:
 
     # Training.
     seed: int = 0
-    n_seeds: int = 3             # final reported runs; dev can use 1
+    n_seeds: int = 5             # final reported runs; dev can use 1
     max_epochs: int = 800
     patience: int = 20
     min_delta: float = 1e-4
     overfit_window: int = 15
+    early_stopping: bool = True
     lr: float = 5e-5
     batch_size: int = 256
     n_val_subjects: int = 4      # nested subject-independent validation hold-out

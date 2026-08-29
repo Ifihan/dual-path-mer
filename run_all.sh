@@ -2,6 +2,9 @@
 # Full experiment sweep. Run on the VM after setting MER_DATA_ROOT (and MER_LANDMARK_MODEL).
 # Each train.py call runs LOSO x N seeds (config.n_seeds); robustness reuses saved checkpoints.
 set -e
+
+export MER_DATA_ROOT="${MER_DATA_ROOT:-/home/victoriaolusheye/mer_project}"
+export MER_LANDMARK_MODEL="${MER_LANDMARK_MODEL:-$MER_DATA_ROOT/shape_predictor_68_face_landmarks.dat}"
 PY="python"
 
 # 0. Build the optical-flow cache from raw video (one-time; needs the datasets on disk).
@@ -27,12 +30,12 @@ $PY train.py --phase_mode disentangled  --positioner softmax --region_kind unifo
 $PY train.py --phase_mode disentangled  --positioner softmax --region_kind au      --cross_phase 0  # no cross-phase fusion
 
 # 4. RQ2: robustness to key-frame error for the main variants (reuses seed0 checkpoints).
-$PY robustness.py --run_name shared_softmax_au_xph1       --phase_mode shared
-$PY robustness.py --run_name disentangled_softmax_au_xph1 --phase_mode disentangled
-$PY robustness.py --run_name shared_wide_softmax_au_xph1  --phase_mode shared_wide
+$PY robustness.py --run_name shared_motionpool_auregions_fusion       --phase_mode shared
+$PY robustness.py --run_name disentangled_motionpool_auregions_fusion --phase_mode disentangled
+$PY robustness.py --run_name shared_wide_motionpool_auregions_fusion  --phase_mode shared_wide
 
 # 5. Aggregate tables + learning curves + confusion + emotion breakdown + degradation plot.
 $PY analysis.py --curves --confusion --breakdown --degradation --runs \
-  shared_softmax_au_xph1 disentangled_softmax_au_xph1 shared_wide_softmax_au_xph1 \
+  shared_motionpool_auregions_fusion disentangled_motionpool_auregions_fusion shared_wide_motionpool_auregions_fusion \
   causalnet_baseline \
-  disentangled_learned_au_xph1 disentangled_softmax_uniform_xph1 disentangled_softmax_au_xph0
+  disentangled_learnedpool_auregions_fusion disentangled_motionpool_uniformgrid_fusion disentangled_motionpool_auregions_nofusion

@@ -2,12 +2,14 @@
 import os
 import copy
 import json
+import logging
 import argparse
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
+from tqdm import tqdm
 
 from config import CFG
 from data import build_manifest, loso_folds, nested_val_split
@@ -21,6 +23,26 @@ def device():
     if torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
+
+
+# Readable run name from settings (no cryptic codes like xph1).
+def run_name_for(phase_mode, positioner, region_kind, cross_phase):
+    pos = {"softmax": "motionpool", "learned": "learnedpool"}[positioner]
+    reg = {"au": "auregions", "uniform": "uniformgrid"}[region_kind]
+    fusion = "fusion" if cross_phase else "nofusion"
+    return f"{phase_mode}_{pos}_{reg}_{fusion}"
+
+
+def make_logger(out_dir):
+    # One log file per run/seed capturing config, per-epoch history, and results.
+    logger = logging.getLogger(out_dir)
+    logger.setLevel(logging.INFO)
+    logger.handlers.clear()
+    fh = logging.FileHandler(os.path.join(out_dir, "train.log"), mode="w")
+    fh.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%Y-%m-%d %H:%M:%S"))
+    logger.addHandler(fh)
+    logger.propagate = False
+    return logger
 
 
 def load_cache(manifest, cfg):
@@ -64,8 +86,8 @@ def class_weights(labels, n_classes=3):
 class EarlyStopping:
     """Keep best val-UF1 checkpoint; distinguish plateau, overfitting, and stagnation."""
 
-    def __init__(self, patience=20, min_delta=1e-4, overfit_window=15):
-        self.patience, self.min_delta, self.win = patience, min_delta, overfit_window
+    def __init__(self, patience=20, min_delta=1e-4, overfit_window=15, active=True):
+        self.patience, self.min_delta, self.win, self.active = patience, min_delta, overfit_window, active
         self.best, self.best_epoch, self.best_state = -1.0, -1, None
         self.wait, self.tr_hist, self.val_hist = 0, [], []
 
@@ -78,6 +100,8 @@ class EarlyStopping:
             self.wait = 0
         else:
             self.wait += 1
+        if not self.active:  # keep best checkpoint but never halt (train full, observe curve)
+            return False
         return self.wait >= self.patience or self._overfitting()
 
     def _overfitting(self):
@@ -101,7 +125,7 @@ def predict(model, loader, dev):
     return preds, gts, loss_sum / max(len(gts), 1)
 
 
-def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_model):
+def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_model, desc="", logger=None):
     torch.manual_seed(seed)
     np.random.seed(seed)
     dev = device()
@@ -114,10 +138,13 @@ def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_m
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
     weights = class_weights(manifest.loc[train_idx, "label"].tolist()).to(dev)
     crit = nn.CrossEntropyLoss(weight=weights)
-    stopper = EarlyStopping(cfg.patience, cfg.min_delta, cfg.overfit_window)
+    stopper = EarlyStopping(cfg.patience, cfg.min_delta, cfg.overfit_window, cfg.early_stopping)
     val_uf1_hist = []
 
-    for epoch in range(cfg.max_epochs):
+    if logger:
+        logger.info(f"fold {desc}: train={len(train_idx)} val={len(val_idx)} test={len(test_idx)}")
+    bar = tqdm(range(cfg.max_epochs), desc=desc, leave=False, dynamic_ncols=True)
+    for epoch in bar:
         model.train()
         tr_loss = 0.0
         for x, y in tr_loader:
@@ -131,8 +158,15 @@ def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_m
         vp, vg, v_loss = predict(model, val_loader, dev)
         v_uf1 = compute_metrics(vg, vp)["uf1"]
         val_uf1_hist.append(v_uf1)
-        if stopper.step(epoch, tr_loss, v_loss, v_uf1, model):
+        stop = stopper.step(epoch, tr_loss, v_loss, v_uf1, model)
+        if logger:
+            logger.info(f"  epoch {epoch:3d}: train_loss={tr_loss:.4f} val_loss={v_loss:.4f} val_uf1={v_uf1:.4f}")
+        bar.set_postfix(tr=f"{tr_loss:.3f}", val=f"{v_loss:.3f}", uf1=f"{v_uf1:.3f}", best=stopper.best_epoch)
+        if stop:
             break
+    bar.close()
+    if logger:
+        logger.info(f"  -> best_epoch={stopper.best_epoch} best_val_uf1={stopper.best:.4f} (stopped at epoch {epoch})")
 
     model.load_state_dict(stopper.best_state)
     tp, tg, _ = predict(model, te_loader, dev)
@@ -148,42 +182,45 @@ def run_loso(cfg, build_model, seed, run_name, verbose=True):
     ckpt_dir = os.path.join(cfg.ckpt_dir, run_name, f"seed{seed}")
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(ckpt_dir, exist_ok=True)
+    logger = make_logger(out_dir)
+    logger.info(f"run={run_name} seed={seed} device={device()}")
+    logger.info(f"config: lr={cfg.lr} batch={cfg.batch_size} max_epochs={cfg.max_epochs} "
+                f"patience={cfg.patience} min_delta={cfg.min_delta} overfit_window={cfg.overfit_window} "
+                f"val_subjects={cfg.n_val_subjects}")
+    logger.info(f"dataset: {len(manifest)} clips, {manifest['subject'].nunique()} folds, "
+                f"classes={manifest['cls'].value_counts().to_dict()}")
 
-    all_pred, all_gt, records = [], [], []
-    for test_subj, train_idx, test_idx in loso_folds(manifest):
+    all_pred, all_gt, records, histories = [], [], [], {}
+    fold_bar = tqdm(list(loso_folds(manifest)), desc=f"{run_name} seed{seed}", dynamic_ncols=True)
+    for test_subj, train_idx, test_idx in fold_bar:
         # Repaired clips are excluded from train + val; kept only in the test fold.
         train_idx = [i for i in train_idx if not manifest.loc[i, "repaired"]]
         tr_idx, val_idx = nested_val_split(manifest, train_idx, cfg.n_val_subjects, seed)
-        tp, tg, state, hist = train_fold(manifest, cache, tr_idx, val_idx, test_idx, cfg, seed, build_model)
+        tp, tg, state, hist = train_fold(manifest, cache, tr_idx, val_idx, test_idx,
+                                         cfg, seed, build_model, test_subj, logger)
         all_pred += tp
         all_gt += tg
+        histories[test_subj] = hist
         torch.save(state, os.path.join(ckpt_dir, f"{test_subj}.pt"))
-        _save_subject(out_dir, test_subj, tp, tg, hist)
         for j, i in enumerate(test_idx):  # keep original emotion so grouped classes can be broken open
             r = manifest.loc[i]
             records.append(dict(subject=test_subj, filename=r["filename"], dataset=r["dataset"],
                                 emotion=r["emotion"], label=tg[j], pred=tp[j], repaired=bool(r["repaired"])))
+        running = compute_metrics(all_gt, all_pred)["uf1"]
+        fold_bar.set_postfix(uf1=f"{running:.4f}")
+        logger.info(f"fold {test_subj} done: n={len(tg)} best_epoch={hist['best_epoch']} uf1_so_far={running:.4f}")
         if verbose:
-            print(f"  {test_subj}: n={len(tg)} best_epoch={hist['best_epoch']} "
-                  f"uf1_so_far={compute_metrics(all_gt, all_pred)['uf1']:.4f}")
+            tqdm.write(f"  {test_subj}: n={len(tg)} best_epoch={hist['best_epoch']} uf1_so_far={running:.4f}")
 
     pd.DataFrame(records).to_csv(os.path.join(out_dir, "predictions.csv"), index=False)
+    with open(os.path.join(out_dir, "history.json"), "w") as f:
+        json.dump(histories, f)
     metrics = compute_metrics(all_gt, all_pred)
-    with open(os.path.join(out_dir, "result_summary.txt"), "w") as f:
-        f.write(format_metrics(metrics) + "\n")
+    with open(os.path.join(out_dir, "metrics.json"), "w") as f:
         json.dump(metrics, f, indent=2)
+    logger.info(f"POOLED RESULT: {format_metrics(metrics)}")
     print(f"[{run_name} seed{seed}] {format_metrics(metrics)}")
     return metrics
-
-
-def _save_subject(out_dir, subj, preds, gts, hist):
-    # Per-subject result file (CausalNet-style) + training history.
-    with open(os.path.join(out_dir, f"{subj}.txt"), "w") as f:
-        f.write(f"best_epoch {hist['best_epoch']}\n")
-        f.write("pred,gt\n")
-        for p, g in zip(preds, gts):
-            f.write(f"{p},{g}\n")
-    np.save(os.path.join(out_dir, f"{subj}_history.npy"), hist, allow_pickle=True)
 
 
 def main():
@@ -195,11 +232,15 @@ def main():
     ap.add_argument("--cross_phase", type=int, default=1)
     ap.add_argument("--seeds", type=int, default=CFG.n_seeds)
     ap.add_argument("--max_epochs", type=int, default=CFG.max_epochs)
+    ap.add_argument("--patience", type=int, default=CFG.patience)
+    ap.add_argument("--no_early_stop", action="store_true", help="train full max_epochs, keep best checkpoint")
     args = ap.parse_args()
     CFG.max_epochs = args.max_epochs
+    CFG.patience = args.patience
+    CFG.early_stopping = not args.no_early_stop
     mk = dict(phase_mode=args.phase_mode, positioner=args.positioner,
               region_kind=args.region_kind, cross_phase=bool(args.cross_phase))
-    run_name = f"{args.phase_mode}_{args.positioner}_{args.region_kind}_xph{args.cross_phase}"
+    run_name = run_name_for(args.phase_mode, args.positioner, args.region_kind, bool(args.cross_phase))
     for seed in range(args.seeds):
         run_loso(CFG, lambda: PhaseDisentangledMER(**mk), seed, run_name)
 

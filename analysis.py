@@ -25,10 +25,10 @@ def aggregate(run_names):
     for run in run_names:
         vals = {k: [] for k in ("uf1", "uar", "acc")}
         for sd in _seed_dirs(run):
-            p = os.path.join(sd, "result_summary.txt")
+            p = os.path.join(sd, "metrics.json")
             if not os.path.exists(p):
                 continue
-            m = json.load(open(p))["uf1"] if False else _read_summary(p)
+            m = json.load(open(p))
             for k in vals:
                 vals[k].append(m[k])
         if not vals["uf1"]:
@@ -39,19 +39,13 @@ def aggregate(run_names):
     return rows
 
 
-def _read_summary(path):
-    # result_summary.txt = one text line then a JSON blob; parse the JSON.
-    txt = open(path).read()
-    return json.loads(txt[txt.index("{"):])
-
-
 def plot_learning_curves(run_name, seed=0):
     # Mean train/val loss and val UF1 across folds (truncated to shortest fold).
-    hists = [np.load(p, allow_pickle=True).item()
-             for p in glob.glob(os.path.join(CFG.results_dir, run_name, f"seed{seed}", "*_history.npy"))]
-    if not hists:
-        print("no histories for", run_name)
+    hp = os.path.join(CFG.results_dir, run_name, f"seed{seed}", "history.json")
+    if not os.path.exists(hp):
+        print("no history.json for", run_name)
         return
+    hists = list(json.load(open(hp)).values())
     n = min(len(h["train_loss"]) for h in hists)
     tr = np.mean([h["train_loss"][:n] for h in hists], axis=0)
     val = np.mean([h["val_loss"][:n] for h in hists], axis=0)
