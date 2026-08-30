@@ -2,6 +2,7 @@
 import os
 import copy
 import json
+import shutil
 import logging
 import argparse
 import numpy as np
@@ -25,12 +26,16 @@ def device():
     return torch.device("cpu")
 
 
-# Readable run name from settings (no cryptic codes like xph1).
+# Clean run name: main variants by phase mode; ablations tagged only by the axis that changed.
 def run_name_for(phase_mode, positioner, region_kind, cross_phase):
-    pos = {"softmax": "motionpool", "learned": "learnedpool"}[positioner]
-    reg = {"au": "auregions", "uniform": "uniformgrid"}[region_kind]
-    fusion = "fusion" if cross_phase else "nofusion"
-    return f"{phase_mode}_{pos}_{reg}_{fusion}"
+    tags = []
+    if positioner != "softmax":
+        tags.append("learnedpool")
+    if region_kind != "au":
+        tags.append("uniformgrid")
+    if not cross_phase:
+        tags.append("nofusion")
+    return "_".join([phase_mode] + tags)
 
 
 def make_logger(out_dir):
@@ -125,7 +130,7 @@ def predict(model, loader, dev):
     return preds, gts, loss_sum / max(len(gts), 1)
 
 
-def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_model, desc="", logger=None):
+def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_model, desc="", logger=None, verbose=True):
     torch.manual_seed(seed)
     np.random.seed(seed)
     dev = device()
@@ -162,6 +167,9 @@ def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_m
         if logger:
             logger.info(f"  epoch {epoch:3d}: train_loss={tr_loss:.4f} val_loss={v_loss:.4f} val_uf1={v_uf1:.4f}")
         bar.set_postfix(tr=f"{tr_loss:.3f}", val=f"{v_loss:.3f}", uf1=f"{v_uf1:.3f}", best=stopper.best_epoch)
+        if verbose:  # per-epoch line printed above the live bar (CausalNet-style visibility)
+            tqdm.write(f"  [{desc}] epoch {epoch:3d}: tr_loss={tr_loss:.4f} "
+                       f"val_loss={v_loss:.4f} val_uf1={v_uf1:.4f} best_epoch={stopper.best_epoch}")
         if stop:
             break
     bar.close()
@@ -178,11 +186,12 @@ def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_m
 def run_loso(cfg, build_model, seed, run_name, verbose=True):
     manifest, _ = build_manifest(verbose=False)
     cache = load_cache(manifest, cfg)
-    out_dir = os.path.join(cfg.results_dir, run_name, f"seed{seed}")
+    runs_dir = os.path.join(cfg.results_dir, "runs", run_name, f"seed{seed}")
+    logs_dir = os.path.join(cfg.results_dir, "logs")
     ckpt_dir = os.path.join(cfg.ckpt_dir, run_name, f"seed{seed}")
-    os.makedirs(out_dir, exist_ok=True)
-    os.makedirs(ckpt_dir, exist_ok=True)
-    logger = make_logger(out_dir)
+    for d in (runs_dir, logs_dir, ckpt_dir):
+        os.makedirs(d, exist_ok=True)
+    logger = make_logger(runs_dir)
     logger.info(f"run={run_name} seed={seed} device={device()}")
     logger.info(f"config: lr={cfg.lr} batch={cfg.batch_size} max_epochs={cfg.max_epochs} "
                 f"patience={cfg.patience} min_delta={cfg.min_delta} overfit_window={cfg.overfit_window} "
@@ -197,7 +206,7 @@ def run_loso(cfg, build_model, seed, run_name, verbose=True):
         train_idx = [i for i in train_idx if not manifest.loc[i, "repaired"]]
         tr_idx, val_idx = nested_val_split(manifest, train_idx, cfg.n_val_subjects, seed)
         tp, tg, state, hist = train_fold(manifest, cache, tr_idx, val_idx, test_idx,
-                                         cfg, seed, build_model, test_subj, logger)
+                                         cfg, seed, build_model, test_subj, logger, verbose)
         all_pred += tp
         all_gt += tg
         histories[test_subj] = hist
@@ -212,13 +221,15 @@ def run_loso(cfg, build_model, seed, run_name, verbose=True):
         if verbose:
             tqdm.write(f"  {test_subj}: n={len(tg)} best_epoch={hist['best_epoch']} uf1_so_far={running:.4f}")
 
-    pd.DataFrame(records).to_csv(os.path.join(out_dir, "predictions.csv"), index=False)
-    with open(os.path.join(out_dir, "history.json"), "w") as f:
+    pd.DataFrame(records).to_csv(os.path.join(runs_dir, "preds.csv"), index=False)
+    with open(os.path.join(runs_dir, "history.json"), "w") as f:
         json.dump(histories, f)
     metrics = compute_metrics(all_gt, all_pred)
-    with open(os.path.join(out_dir, "metrics.json"), "w") as f:
+    with open(os.path.join(runs_dir, "metrics.json"), "w") as f:
         json.dump(metrics, f, indent=2)
     logger.info(f"POOLED RESULT: {format_metrics(metrics)}")
+    shutil.copy(os.path.join(runs_dir, "train.log"),
+                os.path.join(logs_dir, f"accuracy_{run_name}.log"))  # quick-access log per variant
     print(f"[{run_name} seed{seed}] {format_metrics(metrics)}")
     return metrics
 

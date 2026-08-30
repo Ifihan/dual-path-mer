@@ -53,7 +53,7 @@ class Config:
     seed: int = 0
     n_seeds: int = 5             # final reported runs; dev can use 1
     max_epochs: int = 800
-    patience: int = 20
+    patience: int = 50
     min_delta: float = 1e-4
     overfit_window: int = 15
     early_stopping: bool = True

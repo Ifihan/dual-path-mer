@@ -18,5 +18,8 @@ archive/
 # Dataset screenshots
 screenshots/
 
+# Cloned upstream repo (has its own git history + bundled datasets)
+CausalNet/
+
 # OS junk
 .DS_Store

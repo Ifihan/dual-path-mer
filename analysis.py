@@ -12,10 +12,16 @@ import matplotlib.pyplot as plt
 from config import CFG, CLASS_NAMES, CLASS_TO_IDX, CASME2_EMOTION_MAP, SAMM_EMOTION_MAP
 
 EMOTION_TO_CLASS = {**CASME2_EMOTION_MAP, **SAMM_EMOTION_MAP}
+RUNS = os.path.join(CFG.results_dir, "runs")
+
+
+def _fig(name):
+    os.makedirs(os.path.join(CFG.results_dir, "figures"), exist_ok=True)
+    return os.path.join(CFG.results_dir, "figures", name)
 
 
 def _seed_dirs(run_name):
-    return sorted(glob.glob(os.path.join(CFG.results_dir, run_name, "seed*")))
+    return sorted(glob.glob(os.path.join(RUNS, run_name, "seed*")))
 
 
 def aggregate(run_names):
@@ -41,7 +47,7 @@ def aggregate(run_names):
 
 def plot_learning_curves(run_name, seed=0):
     # Mean train/val loss and val UF1 across folds (truncated to shortest fold).
-    hp = os.path.join(CFG.results_dir, run_name, f"seed{seed}", "history.json")
+    hp = os.path.join(RUNS, run_name, f"seed{seed}", "history.json")
     if not os.path.exists(hp):
         print("no history.json for", run_name)
         return
@@ -60,7 +66,7 @@ def plot_learning_curves(run_name, seed=0):
     ax[1].plot(uf1, color="green"); ax[1].set_xlabel("epoch"); ax[1].set_ylabel("val UF1")
     ax[1].set_title("mean validation UF1")
     fig.tight_layout()
-    out = os.path.join(CFG.results_dir, run_name, f"curves_seed{seed}.png")
+    out = _fig(f"history_{run_name}.png")
     fig.savefig(out, dpi=120); plt.close(fig)
     print("saved", out)
 
@@ -69,23 +75,23 @@ def plot_degradation(run_names, seed=0):
     # UF1 vs key-frame perturbation sigma, one line per run.
     fig, ax = plt.subplots(figsize=(6, 4))
     for run in run_names:
-        p = os.path.join(CFG.results_dir, run, f"robustness_seed{seed}.json")
+        p = os.path.join(RUNS, run, f"robustness_seed{seed}.json")
         if not os.path.exists(p):
             continue
         curve = json.load(open(p))
         sig = sorted(int(s) for s in curve)
         ax.errorbar(sig, [curve[str(s)]["uf1_mean"] for s in sig],
-                    yerr=[curve[str(s)]["uf1_std"] for s in sig], marker="o", label=run)
+                    yerr=[curve[str(s)]["uf1_std"] for s in sig], marker="o", label=LABELS.get(run, run))
     ax.set_xlabel("key-frame noise sigma (frames)"); ax.set_ylabel("pooled UF1")
     ax.set_title("Robustness to key-frame error"); ax.legend(fontsize=7)
     fig.tight_layout()
-    out = os.path.join(CFG.results_dir, "degradation.png")
+    out = _fig("degradation.png")
     fig.savefig(out, dpi=120); plt.close(fig)
     print("saved", out)
 
 
 def load_predictions(run_name, seed=0):
-    p = os.path.join(CFG.results_dir, run_name, f"seed{seed}", "predictions.csv")
+    p = os.path.join(RUNS, run_name, f"seed{seed}", "preds.csv")
     return pd.read_csv(p) if os.path.exists(p) else None
 
 
@@ -112,8 +118,8 @@ def plot_confusion(run_name, seed=0):
     mat = np.zeros((k, k), dtype=int)
     for _, r in df.iterrows():
         mat[int(r["label"]), int(r["pred"])] += 1
-    out = os.path.join(CFG.results_dir, run_name, f"confusion_seed{seed}.png")
-    _heatmap(mat, CLASS_NAMES, CLASS_NAMES, f"{run_name}: confusion (row-normalised)", out)
+    _heatmap(mat, CLASS_NAMES, CLASS_NAMES, f"{run_name}: confusion (row-normalised)",
+             _fig(f"confusion_{run_name}.png"))
 
 
 def plot_emotion_breakdown(run_name, seed=0):
@@ -127,13 +133,59 @@ def plot_emotion_breakdown(run_name, seed=0):
     for _, r in df.iterrows():
         mat[emotions.index(r["emotion"]), int(r["pred"])] += 1
     rows = [f"{e} ({EMOTION_TO_CLASS[e][:3]})" for e in emotions]
-    out = os.path.join(CFG.results_dir, run_name, f"emotion_breakdown_seed{seed}.png")
     _heatmap(mat, rows, [f"pred {c}" for c in CLASS_NAMES],
-             f"{run_name}: original emotion -> predicted class", out)
-    print(f"  {run_name} predicted-class composition by original emotion:")
-    for j, c in enumerate(CLASS_NAMES):
-        comp = {emotions[i]: int(mat[i, j]) for i in range(len(emotions)) if mat[i, j]}
-        print(f"    pred {c}: {comp}")
+             f"{run_name}: original emotion -> predicted class", _fig(f"confusion_fine_{run_name}.png"))
+    # per-fine-emotion sample distribution (test predictions), for the imbalance analysis
+    dist = (df.groupby("emotion").size().rename("count").reset_index())
+    dist["class"] = dist["emotion"].map(EMOTION_TO_CLASS)
+    dist.sort_values(["class", "emotion"]).to_csv(
+        os.path.join(CFG.results_dir, f"emotion_distribution_{run_name}.csv"), index=False)
+
+
+MAIN = ["shared", "disentangled", "shared_wide"]
+LABELS = {"shared": "Shared (baseline)", "disentangled": "Disentangled (proposed)",
+          "shared_wide": "Shared-wide (capacity control)",
+          "disentangled_learnedpool": "Learned positioner", "disentangled_uniformgrid": "Uniform grid (no AU prior)",
+          "disentangled_nofusion": "No cross-phase fusion"}
+
+
+def _agg_run(run):
+    vals = {k: [] for k in ("uf1", "uar", "acc")}
+    for sd in _seed_dirs(run):
+        p = os.path.join(sd, "metrics.json")
+        if os.path.exists(p):
+            m = json.load(open(p))
+            for k in vals:
+                vals[k].append(m[k])
+    return vals
+
+
+def write_summary(run_names, seed=0):
+    # One readable results/SUMMARY.md: RQ1 accuracy, ablations, and RQ2 robustness.
+    cell = lambda v, k: f"{np.mean(v[k]):.4f} ± {np.std(v[k]):.4f}" if v[k] else "—"
+    L = ["# Results summary", ""]
+    L += ["## RQ1 — recognition accuracy (LOSO, pooled, mean ± std over seeds)", "",
+          "| Variant | UF1 | UAR | ACC |", "|---|---|---|---|"]
+    for r in [x for x in run_names if x in MAIN]:
+        v = _agg_run(r)
+        L.append(f"| {LABELS.get(r, r)} | {cell(v,'uf1')} | {cell(v,'uar')} | {cell(v,'acc')} |")
+    abl = [x for x in run_names if x not in MAIN]
+    if abl:
+        L += ["", "## Ablations (disentangled model)", "", "| Ablation | UF1 | UAR | ACC |", "|---|---|---|---|"]
+        for r in abl:
+            v = _agg_run(r)
+            L.append(f"| {LABELS.get(r, r)} | {cell(v,'uf1')} | {cell(v,'uar')} | {cell(v,'acc')} |")
+    rob = [(r, json.load(open(os.path.join(RUNS, r, f"robustness_seed{seed}.json"))))
+           for r in run_names if os.path.exists(os.path.join(RUNS, r, f"robustness_seed{seed}.json"))]
+    if rob:
+        sig = sorted(int(s) for s in rob[0][1])
+        L += ["", "## RQ2 — robustness (pooled UF1 vs key-frame noise σ)", "",
+              "| Variant | " + " | ".join(f"σ={s}" for s in sig) + " |", "|---|" + "---|" * len(sig)]
+        for r, c in rob:
+            L.append(f"| {LABELS.get(r, r)} | " + " | ".join(f"{c[str(s)]['uf1_mean']:.4f}" for s in sig) + " |")
+    out = os.path.join(CFG.results_dir, "SUMMARY.md")
+    open(out, "w").write("\n".join(L) + "\n")
+    print("saved", out)
 
 
 if __name__ == "__main__":
@@ -145,6 +197,7 @@ if __name__ == "__main__":
     ap.add_argument("--breakdown", action="store_true")
     a = ap.parse_args()
     aggregate(a.runs)
+    write_summary(a.runs)
     for r in a.runs:
         if a.curves:
             plot_learning_curves(r)

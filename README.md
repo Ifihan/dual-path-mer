@@ -14,7 +14,6 @@ model.py                encoder + AU positioning + phase attention + cross-phase
 train.py                LOSO x seeds, weighted CE, robust early stopping, checkpoints
 evaluate.py             pooled ACC/WAR/UAR/WF1/UF1 + confusion + per-class (matches CausalNet)
 robustness.py           RQ2: clamped-Gaussian key-frame perturbation, degradation curves
-baseline_causalnet.py   CausalNet-style network on our identical flow/folds
 analysis.py             aggregate tables, learning curves, degradation plot
 run_all.sh              full experiment sweep
 ```

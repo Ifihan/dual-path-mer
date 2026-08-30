@@ -71,13 +71,17 @@ def _aggregate(pools, sigmas, draws, run_name, seed, cfg):
         uar = [compute_metrics(*pools[(s, d)][::-1])["uar"] for d in range(draws)]
         curve[s] = dict(uf1_mean=float(np.mean(uf1)), uf1_std=float(np.std(uf1)),
                         uar_mean=float(np.mean(uar)), uar_std=float(np.std(uar)))
-    out = os.path.join(cfg.results_dir, run_name, f"robustness_seed{seed}.json")
-    with open(out, "w") as f:
+    runs_dir = os.path.join(cfg.results_dir, "runs", run_name)
+    logs_dir = os.path.join(cfg.results_dir, "logs")
+    os.makedirs(runs_dir, exist_ok=True)
+    os.makedirs(logs_dir, exist_ok=True)
+    with open(os.path.join(runs_dir, f"robustness_seed{seed}.json"), "w") as f:
         json.dump(curve, f, indent=2)
-    for s in sigmas:
-        c = curve[s]
-        print(f"  sigma={s:2d}: UF1={c['uf1_mean']:.4f}±{c['uf1_std']:.4f} "
-              f"UAR={c['uar_mean']:.4f}±{c['uar_std']:.4f}")
+    lines = [f"sigma={s:2d}: UF1={curve[s]['uf1_mean']:.4f}±{curve[s]['uf1_std']:.4f} "
+             f"UAR={curve[s]['uar_mean']:.4f}±{curve[s]['uar_std']:.4f}" for s in sigmas]
+    open(os.path.join(logs_dir, f"robustness_{run_name}.log"), "w").write("\n".join(lines) + "\n")
+    for ln in lines:
+        print("  " + ln)
     return curve
 
 
