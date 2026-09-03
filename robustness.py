@@ -14,7 +14,7 @@ from config import CFG
 from data import loso_folds, nested_val_split
 from preprocess import Aligner, clip_transform, feature_from_indices
 from train import load_cache, norm_stats, device
-from model import PhaseDisentangledMER
+from model import TwoPhaseMER
 from evaluate import compute_metrics
 
 
@@ -88,7 +88,7 @@ def _aggregate(pools, sigmas, draws, run_name, seed, cfg):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--run_name", required=True)
-    ap.add_argument("--phase_mode", default="disentangled")
+    ap.add_argument("--phase_mode", default="dual")
     ap.add_argument("--positioner", default="softmax")
     ap.add_argument("--region_kind", default="au")
     ap.add_argument("--cross_phase", type=int, default=1)
@@ -97,4 +97,4 @@ if __name__ == "__main__":
     a = ap.parse_args()
     mk = dict(phase_mode=a.phase_mode, positioner=a.positioner,
               region_kind=a.region_kind, cross_phase=bool(a.cross_phase))
-    run_robustness(a.run_name, lambda: PhaseDisentangledMER(**mk), draws=a.draws, seed=a.seed)
+    run_robustness(a.run_name, lambda: TwoPhaseMER(**mk), draws=a.draws, seed=a.seed)

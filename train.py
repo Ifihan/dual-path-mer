@@ -14,7 +14,7 @@ from tqdm import tqdm
 
 from config import CFG
 from data import build_manifest, loso_folds, nested_val_split
-from model import PhaseDisentangledMER
+from model import TwoPhaseMER
 from evaluate import compute_metrics, format_metrics
 
 
@@ -236,8 +236,8 @@ def run_loso(cfg, build_model, seed, run_name, verbose=True):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--phase_mode", default="disentangled",
-                    choices=["shared", "disentangled", "shared_wide"])
+    ap.add_argument("--phase_mode", default="dual",
+                    choices=["shared", "dual", "shared_matched"])
     ap.add_argument("--positioner", default="softmax", choices=["softmax", "learned"])
     ap.add_argument("--region_kind", default="au", choices=["au", "uniform"])
     ap.add_argument("--cross_phase", type=int, default=1)
@@ -253,7 +253,7 @@ def main():
               region_kind=args.region_kind, cross_phase=bool(args.cross_phase))
     run_name = run_name_for(args.phase_mode, args.positioner, args.region_kind, bool(args.cross_phase))
     for seed in range(args.seeds):
-        run_loso(CFG, lambda: PhaseDisentangledMER(**mk), seed, run_name)
+        run_loso(CFG, lambda: TwoPhaseMER(**mk), seed, run_name)
 
 
 if __name__ == "__main__":

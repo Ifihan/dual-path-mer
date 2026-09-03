@@ -8,11 +8,8 @@ export MER_LANDMARK_MODEL="${MER_LANDMARK_MODEL:-$MER_DATA_ROOT/shape_predictor_
 PY="python"
 EPOCHS=300
 
-$PY train.py --phase_mode disentangled --seeds 1 --no_early_stop --max_epochs $EPOCHS
-$PY train.py --phase_mode shared        --seeds 1 --no_early_stop --max_epochs $EPOCHS
-$PY train.py --phase_mode shared_wide   --seeds 1 --no_early_stop --max_epochs $EPOCHS
+$PY train.py --phase_mode dual           --seeds 1 --no_early_stop --max_epochs $EPOCHS
+$PY train.py --phase_mode shared         --seeds 1 --no_early_stop --max_epochs $EPOCHS
+$PY train.py --phase_mode shared_matched --seeds 1 --no_early_stop --max_epochs $EPOCHS
 
-$PY analysis.py --curves --runs \
-  disentangled_motionpool_auregions_fusion \
-  shared_motionpool_auregions_fusion \
-  shared_wide_motionpool_auregions_fusion
+$PY analysis.py --curves --runs dual shared shared_matched

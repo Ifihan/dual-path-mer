@@ -142,11 +142,11 @@ def plot_emotion_breakdown(run_name, seed=0):
         os.path.join(CFG.results_dir, f"emotion_distribution_{run_name}.csv"), index=False)
 
 
-MAIN = ["shared", "disentangled", "shared_wide"]
-LABELS = {"shared": "Shared (baseline)", "disentangled": "Disentangled (proposed)",
-          "shared_wide": "Shared-wide (capacity control)",
-          "disentangled_learnedpool": "Learned positioner", "disentangled_uniformgrid": "Uniform grid (no AU prior)",
-          "disentangled_nofusion": "No cross-phase fusion"}
+MAIN = ["shared", "dual", "shared_matched"]
+LABELS = {"shared": "Shared Phase Attention", "dual": "Dual-Path Attention",
+          "shared_matched": "Shared (Capacity-Matched)",
+          "dual_learnedpool": "Learned positioner", "dual_uniformgrid": "Uniform grid (no AU prior)",
+          "dual_nofusion": "No cross-phase fusion"}
 
 
 def _agg_run(run):
@@ -171,7 +171,7 @@ def write_summary(run_names, seed=0):
         L.append(f"| {LABELS.get(r, r)} | {cell(v,'uf1')} | {cell(v,'uar')} | {cell(v,'acc')} |")
     abl = [x for x in run_names if x not in MAIN]
     if abl:
-        L += ["", "## Ablations (disentangled model)", "", "| Ablation | UF1 | UAR | ACC |", "|---|---|---|---|"]
+        L += ["", "## Ablations (dual-path model)", "", "| Ablation | UF1 | UAR | ACC |", "|---|---|---|---|"]
         for r in abl:
             v = _agg_run(r)
             L.append(f"| {LABELS.get(r, r)} | {cell(v,'uf1')} | {cell(v,'uar')} | {cell(v,'acc')} |")

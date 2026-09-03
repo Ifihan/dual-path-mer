@@ -1,4 +1,4 @@
-"""PhaseDisentangledMER: shared encoder + AU positioning + phase attention (shared/disentangled) + fusion.
+"""TwoPhaseMER: shared encoder + AU positioning + phase attention (shared/dual) + fusion.
 
 Input per sample: (2, 3, 28, 28) = [contraction, relaxation] x [u, v, strain] x 28x28.
 The encoder, AU positioning, and cross-phase fusion are held fixed across variants; the
@@ -112,14 +112,14 @@ class AUPositioning(nn.Module):
 
 
 class PhaseAttention(nn.Module):
-    """Attention stage: the locus of the experiment (shared / disentangled / shared_wide)."""
+    """Attention stage: the locus of the experiment (shared / dual / shared_matched)."""
 
-    def __init__(self, dim, heads, mode="disentangled", depth=2):
+    def __init__(self, dim, heads, mode="dual", depth=2):
         super().__init__()
         self.mode = mode
-        d = depth * 2 if mode == "shared_wide" else depth       # capacity control
+        d = depth * 2 if mode == "shared_matched" else depth       # capacity control
         self.c = nn.ModuleList([Block(dim, heads) for _ in range(d)])
-        self.r = self.c if mode != "disentangled" else \
+        self.r = self.c if mode != "dual" else \
             nn.ModuleList([Block(dim, heads) for _ in range(depth)])
 
     def forward(self, tc, tr):
@@ -145,9 +145,9 @@ class CrossPhase(nn.Module):
         return x
 
 
-class PhaseDisentangledMER(nn.Module):
+class TwoPhaseMER(nn.Module):
     def __init__(self, dim=64, heads=4, n_classes=3, region_kind="au",
-                 positioner="softmax", phase_mode="disentangled", cross_phase=True, tau=0.1):
+                 positioner="softmax", phase_mode="dual", cross_phase=True, tau=0.1):
         super().__init__()
         self.encoder = Encoder(dim, heads)
         self.pos = AUPositioning(dim, heads, region_kind, positioner, tau, self.encoder.s)
@@ -171,10 +171,10 @@ def n_params(m):
 
 if __name__ == "__main__":
     x = torch.randn(4, 2, 3, 28, 28)
-    for mode in ["shared", "disentangled", "shared_wide"]:
+    for mode in ["shared", "dual", "shared_matched"]:
         for pos in ["softmax", "learned"]:
             for kind in ["au", "uniform"]:
-                m = PhaseDisentangledMER(region_kind=kind, positioner=pos, phase_mode=mode)
+                m = TwoPhaseMER(region_kind=kind, positioner=pos, phase_mode=mode)
                 y = m(x)
                 if pos == "softmax" and kind == "au":
                     print(f"{mode:12s} {pos:8s} {kind}: out {tuple(y.shape)} "
