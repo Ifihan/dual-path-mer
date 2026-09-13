@@ -58,7 +58,7 @@ class Config:
     overfit_window: int = 15
     early_stopping: bool = True
     lr: float = 5e-5
-    batch_size: int = 256
+    batch_size: int = 32
     n_val_subjects: int = 4      # nested subject-independent validation hold-out
 
     results_dir: str = f"{PROJECT_ROOT}/results"

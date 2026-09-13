@@ -2,6 +2,7 @@
 import os
 import re
 import glob
+import zlib
 import numpy as np
 import pandas as pd
 
@@ -111,13 +112,24 @@ def loso_folds(manifest):
         yield test_subj, train_idx, test_idx
 
 
-def nested_val_split(manifest, train_idx, n_val_subjects, seed):
-    # Hold out whole subjects from the training pool for validation (subject-independent).
-    rng = np.random.default_rng(seed)
-    train_subjects = sorted(manifest.loc[train_idx, "subject"].unique())
-    val_subjects = set(rng.choice(train_subjects,
-                                  size=min(n_val_subjects, len(train_subjects) - 1),
-                                  replace=False))
+def nested_val_split(manifest, train_idx, n_val_subjects, seed, fold_key=""):
+    # Hold out whole subjects for validation; redraw until all classes and both datasets appear.
+    rng = np.random.default_rng(zlib.crc32(f"{seed}:{fold_key}".encode()))
+    pool = manifest.loc[train_idx]
+    train_subjects = sorted(pool["subject"].unique())
+    size = min(n_val_subjects, len(train_subjects) - 1)
+    n_cls, n_ds = len(CLASS_TO_IDX), pool["dataset"].nunique()
+
+    val_subjects = None
+    for _ in range(200):
+        cand = set(rng.choice(train_subjects, size=size, replace=False))
+        if val_subjects is None:
+            val_subjects = cand
+        sel = pool[pool["subject"].isin(cand)]
+        if sel["label"].nunique() == n_cls and sel["dataset"].nunique() == n_ds:
+            val_subjects = cand
+            break
+
     val = [i for i in train_idx if manifest.loc[i, "subject"] in val_subjects]
     tr = [i for i in train_idx if manifest.loc[i, "subject"] not in val_subjects]
     return tr, val

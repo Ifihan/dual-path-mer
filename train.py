@@ -204,7 +204,7 @@ def run_loso(cfg, build_model, seed, run_name, verbose=True):
     for test_subj, train_idx, test_idx in fold_bar:
         # Repaired clips are excluded from train + val; kept only in the test fold.
         train_idx = [i for i in train_idx if not manifest.loc[i, "repaired"]]
-        tr_idx, val_idx = nested_val_split(manifest, train_idx, cfg.n_val_subjects, seed)
+        tr_idx, val_idx = nested_val_split(manifest, train_idx, cfg.n_val_subjects, seed, test_subj)
         tp, tg, state, hist = train_fold(manifest, cache, tr_idx, val_idx, test_idx,
                                          cfg, seed, build_model, test_subj, logger, verbose)
         all_pred += tp

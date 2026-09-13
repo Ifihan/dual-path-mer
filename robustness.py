@@ -31,7 +31,8 @@ def run_robustness(run_name, build_model, sigmas=(0, 10, 20, 30), draws=3, seed=
 
     for test_subj, train_idx, test_idx in loso_folds(manifest):
         train_idx = [i for i in train_idx if not manifest.loc[i, "repaired"]]
-        mean, std = norm_stats(manifest, train_idx, cache)
+        tr_idx, _ = nested_val_split(manifest, train_idx, cfg.n_val_subjects, seed, test_subj)
+        mean, std = norm_stats(manifest, tr_idx, cache)
         model = build_model().to(dev)
         model.load_state_dict(torch.load(os.path.join(ckpt_dir, f"{test_subj}.pt"), map_location=dev))
         model.eval()
