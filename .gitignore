@@ -24,3 +24,6 @@ CausalNet/
 .DS_Store
 docs/
 figures/
+
+*.txt
+*.log
