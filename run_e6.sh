@@ -11,7 +11,7 @@
 #         DRAWS=5 bash run_e6.sh      (more noise draws)
 set -e
 
-export MER_DATA_ROOT="${MER_DATA_ROOT:-/home/victoriaolusheye/mer_project}"
+export MER_DATA_ROOT="${MER_DATA_ROOT:-$HOME/mer_project}"
 export MER_LANDMARK_MODEL="${MER_LANDMARK_MODEL:-$MER_DATA_ROOT/shape_predictor_68_face_landmarks.dat}"
 PY="${PY:-python}"
 SEEDS="${SEEDS:-5}"
