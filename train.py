@@ -161,9 +161,13 @@ def train_fold(manifest, cache, train_idx, val_idx, test_idx, cfg, seed, build_m
             tr_loss += loss.item() * len(y)
         tr_loss /= len(train_idx)
         vp, vg, v_loss = predict(model, val_loader, dev)
-        v_uf1 = compute_metrics(vg, vp)["uf1"]
+        vm = compute_metrics(vg, vp)
+        v_uf1 = vm["uf1"]
         val_uf1_hist.append(v_uf1)
-        stop = stopper.step(epoch, tr_loss, v_loss, v_uf1, model)
+        # CausalNet's rule scores epochs on test-subject accuracy and halts once it reaches 1.0.
+        score = vm["acc"] if cfg.select_on == "test" else v_uf1
+        stop = stopper.step(epoch, tr_loss, v_loss, score, model)
+        stop = stop or (cfg.select_on == "test" and score >= 1.0)
         if logger:
             logger.info(f"  epoch {epoch:3d}: train_loss={tr_loss:.4f} val_loss={v_loss:.4f} val_uf1={v_uf1:.4f}")
         bar.set_postfix(tr=f"{tr_loss:.3f}", val=f"{v_loss:.3f}", uf1=f"{v_uf1:.3f}", best=stopper.best_epoch)
@@ -195,7 +199,7 @@ def run_loso(cfg, build_model, seed, run_name, verbose=True):
     logger.info(f"run={run_name} seed={seed} device={device()}")
     logger.info(f"config: lr={cfg.lr} batch={cfg.batch_size} max_epochs={cfg.max_epochs} "
                 f"patience={cfg.patience} min_delta={cfg.min_delta} overfit_window={cfg.overfit_window} "
-                f"val_subjects={cfg.n_val_subjects}")
+                f"val_subjects={cfg.n_val_subjects} select_on={cfg.select_on}")
     logger.info(f"dataset: {len(manifest)} clips, {manifest['subject'].nunique()} folds, "
                 f"classes={manifest['cls'].value_counts().to_dict()}")
 
@@ -204,7 +208,10 @@ def run_loso(cfg, build_model, seed, run_name, verbose=True):
     for test_subj, train_idx, test_idx in fold_bar:
         # Repaired clips are excluded from train + val; kept only in the test fold.
         train_idx = [i for i in train_idx if not manifest.loc[i, "repaired"]]
-        tr_idx, val_idx = nested_val_split(manifest, train_idx, cfg.n_val_subjects, seed, test_subj)
+        if cfg.select_on == "test":  # E5: no validation set, the test subject picks the epoch
+            tr_idx, val_idx = train_idx, test_idx
+        else:
+            tr_idx, val_idx = nested_val_split(manifest, train_idx, cfg.n_val_subjects, seed, test_subj)
         tp, tg, state, hist = train_fold(manifest, cache, tr_idx, val_idx, test_idx,
                                          cfg, seed, build_model, test_subj, logger, verbose)
         all_pred += tp
@@ -245,13 +252,18 @@ def main():
     ap.add_argument("--max_epochs", type=int, default=CFG.max_epochs)
     ap.add_argument("--patience", type=int, default=CFG.patience)
     ap.add_argument("--no_early_stop", action="store_true", help="train full max_epochs, keep best checkpoint")
+    ap.add_argument("--select_on", default="val", choices=["val", "test"],
+                    help="test = CausalNet's rule (no val set, epoch chosen on the test subject)")
     args = ap.parse_args()
     CFG.max_epochs = args.max_epochs
     CFG.patience = args.patience
     CFG.early_stopping = not args.no_early_stop
+    CFG.select_on = args.select_on
     mk = dict(phase_mode=args.phase_mode, positioner=args.positioner,
               region_kind=args.region_kind, cross_phase=bool(args.cross_phase))
     run_name = run_name_for(args.phase_mode, args.positioner, args.region_kind, bool(args.cross_phase))
+    if args.select_on == "test":  # separate folders, never overwrite the nested-LOSO checkpoints
+        run_name += "_testsel"
     for seed in range(args.seeds):
         run_loso(CFG, lambda: TwoPhaseMER(**mk), seed, run_name)
 

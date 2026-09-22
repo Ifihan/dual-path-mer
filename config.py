@@ -60,6 +60,7 @@ class Config:
     lr: float = 5e-5
     batch_size: int = 32
     n_val_subjects: int = 4      # nested subject-independent validation hold-out
+    select_on: str = "val"       # "test" = CausalNet's rule: no val set, epoch chosen on the test subject
 
     results_dir: str = f"{PROJECT_ROOT}/results"
     ckpt_dir: str = f"{PROJECT_ROOT}/checkpoints"

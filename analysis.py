@@ -6,6 +6,7 @@ import argparse
 import textwrap
 import numpy as np
 import pandas as pd
+from scipy import stats
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -36,14 +37,20 @@ SERIES_COLORS = {"shared": "#1565c0", "dual": "#eb6834", "shared_matched": "#7c7
 ABLATION_COLOR = "#5b8ca8"
 
 
+def _runs_root(run_dir):
+    # -> (results/runs, results) for an archived run folder, or the folder itself if it is
+    # already a results base. Used to read a second run without disturbing the globals.
+    path = os.path.abspath(run_dir)
+    inner = os.path.join(path, "results")
+    base = inner if os.path.isdir(os.path.join(inner, "runs")) else path
+    return os.path.join(base, "runs"), base
+
+
 def set_run_dir(path):
     # Point every reader and writer at one run folder, archived or live.
     global RUNS, FIGDIR
-    path = os.path.abspath(path)
-    inner = os.path.join(path, "results")
-    base = inner if os.path.isdir(os.path.join(inner, "runs")) else path
-    RUNS = os.path.join(base, "runs")
-    FIGDIR = os.path.join(path, "figures")
+    RUNS, base = _runs_root(path)
+    FIGDIR = os.path.join(os.path.abspath(path), "figures")
     CFG.results_dir = base
 
 
@@ -59,9 +66,10 @@ def _save(fig, name):
     print("saved", out)
 
 
-def _metrics(run):
+def _metrics(run, root=None):
+    # root: an alternative results/runs directory, for reading a variant from another run.
     out = []
-    for sd in _seed_dirs(run):
+    for sd in _seed_dirs(run, root):
         p = os.path.join(sd, "metrics.json")
         if os.path.exists(p):
             out.append(json.load(open(p)))
@@ -93,8 +101,8 @@ def _style(ax, runs):
     ax.grid(axis="x", visible=False)
 
 
-def _seed_dirs(run_name):
-    return sorted(glob.glob(os.path.join(RUNS, run_name, "seed*")))
+def _seed_dirs(run_name, root=None):
+    return sorted(glob.glob(os.path.join(root or RUNS, run_name, "seed*")))
 
 
 def aggregate(run_names):
@@ -144,28 +152,41 @@ def plot_learning_curves(run_name, seed=0):
     print("saved", out)
 
 
-def plot_degradation(run_names, seed=0):
-    # UF1 vs key-frame perturbation sigma, one line per run.
-    have = [r for r in run_names
-            if os.path.exists(os.path.join(RUNS, r, f"robustness_seed{seed}.json"))]
+def _robustness(run):
+    # -> (sigmas, seeds x sigmas array of pooled UF1, each already averaged over its noise draws).
+    paths = sorted(glob.glob(os.path.join(RUNS, run, "robustness_seed*.json")))
+    if not paths:
+        return None, None
+    curves = [json.load(open(p)) for p in paths]
+    sig = sorted(int(k) for k in curves[0])
+    return sig, np.array([[c[str(k)]["uf1_mean"] for k in sig] for c in curves])
+
+
+def plot_degradation(run_names):
+    # RQ2. Left: UF1 as key-frame noise grows. Right: the drop from each seed's own clean score,
+    # which is the robustness question itself. Band = 95% interval of the mean across seeds.
+    have = [(r, *_robustness(r)) for r in run_names if _robustness(r)[0]]
     if not have:
         print("no robustness sweeps in this run, skipping degradation plot")
         return
-    fig, ax = plt.subplots(figsize=(6, 4))
-    for run in run_names:
-        p = os.path.join(RUNS, run, f"robustness_seed{seed}.json")
-        if not os.path.exists(p):
-            continue
-        curve = json.load(open(p))
-        sig = sorted(int(s) for s in curve)
-        ax.errorbar(sig, [curve[str(s)]["uf1_mean"] for s in sig],
-                    yerr=[curve[str(s)]["uf1_std"] for s in sig], marker="o", label=LABELS.get(run, run))
-    ax.set_xlabel("key-frame noise sigma (frames)"); ax.set_ylabel("pooled UF1")
-    ax.set_title("Robustness to key-frame error"); ax.legend(fontsize=7)
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(FULL_W, 2.4))
+    for r, sig, u in have:
+        n = len(u)
+        for ax, y in ((a1, u), (a2, u - u[:, [0]])):
+            m = y.mean(0)
+            h = stats.t.ppf(0.975, n - 1) * y.std(0, ddof=1) / np.sqrt(n) if n > 1 else 0 * m
+            ax.fill_between(sig, m - h, m + h, color=_colour(r), alpha=0.18, lw=0)
+            ax.plot(sig, m, marker="o", ms=3.5, color=_colour(r), label=LABELS.get(_canon(r), r))
+    for ax in (a1, a2):
+        ax.set_xlabel("key-frame noise $\\sigma$ (frames)")
+        ax.set_xticks(have[0][1])
+    a1.set_ylabel("UF1")
+    a2.set_ylabel("change from clean UF1")
+    a2.axhline(0, color="0.3", lw=1)
     fig.tight_layout()
-    out = _fig("degradation.png")
-    fig.savefig(out, dpi=120); plt.close(fig)
-    print("saved", out)
+    fig.legend(*a1.get_legend_handles_labels(), loc="lower center", bbox_to_anchor=(0.5, 1.0),
+               ncol=len(have), frameon=False)
+    _save(fig, "degradation")
 
 
 def load_predictions(run_name, seed=0):
@@ -173,10 +194,11 @@ def load_predictions(run_name, seed=0):
     return pd.read_csv(p) if os.path.exists(p) else None
 
 
-def _heatmap(mat, row_labels, col_labels, title, path, row_norm=True, xlab=None, ylab=None):
+def _heatmap(mat, row_labels, col_labels, title, path, row_norm=True, xlab=None, ylab=None, sd=None):
     # Cells carry the row share and the raw count, so the annotation matches the colour.
+    # With sd, mat is already a mean row share and the cell shows its spread across seeds.
     mat = np.asarray(mat, dtype=float)
-    norm = mat / mat.sum(1, keepdims=True).clip(min=1) if row_norm else mat
+    norm = mat if sd is not None else (mat / mat.sum(1, keepdims=True).clip(min=1) if row_norm else mat)
     fig, ax = plt.subplots(figsize=(1.6 + 0.8 * len(col_labels), 1.3 + 0.55 * len(row_labels)))
     ax.imshow(norm, cmap="Blues", vmin=0, vmax=1 if row_norm else (norm.max() or 1))
     ax.set_xticks(range(len(col_labels))); ax.set_xticklabels(col_labels)
@@ -184,7 +206,10 @@ def _heatmap(mat, row_labels, col_labels, title, path, row_norm=True, xlab=None,
     ax.grid(False)
     for i in range(mat.shape[0]):
         for j in range(mat.shape[1]):
-            txt = f"{norm[i, j]:.2f}\n({int(mat[i, j])})" if row_norm else f"{int(mat[i, j])}"
+            if sd is not None:
+                txt = f"{norm[i, j]:.2f}\n\u00b1{sd[i, j]:.2f}"
+            else:
+                txt = f"{norm[i, j]:.2f}\n({int(mat[i, j])})" if row_norm else f"{int(mat[i, j])}"
             ax.text(j, i, txt, ha="center", va="center", fontsize=6.5,
                     color="white" if norm[i, j] > 0.6 else "black")
     if xlab: ax.set_xlabel(xlab)
@@ -194,34 +219,51 @@ def _heatmap(mat, row_labels, col_labels, title, path, row_norm=True, xlab=None,
     print("saved", path)
 
 
-def plot_confusion(run_name, seed=0):
-    # Standard 3x3 confusion matrix (true 3-class vs predicted 3-class).
-    df = load_predictions(run_name, seed)
-    if df is None:
-        print("no predictions.csv for", run_name); return
-    k = len(CLASS_NAMES)
-    mat = np.zeros((k, k), dtype=int)
-    for _, r in df.iterrows():
-        mat[int(r["label"]), int(r["pred"])] += 1
-    _heatmap(mat, CLASS_NAMES, CLASS_NAMES, f"{LABELS.get(_canon(run_name), run_name)}: row share (count)",
-             _fig(f"confusion_{run_name}.png"))
+def _seed_preds(run_name):
+    # Every seed's predictions; all seeds test the same clips.
+    paths = [os.path.join(sd, "preds.csv") for sd in _seed_dirs(run_name)]
+    return [pd.read_csv(p) for p in paths if os.path.exists(p)]
 
 
-def plot_emotion_breakdown(run_name, seed=0):
-    # Original fine emotion (grouped) vs predicted 3-class: breaks the merged classes open.
-    df = load_predictions(run_name, seed)
-    if df is None:
+def _row_shares(dfs, rows, row_of):
+    # Row-normalised confusion per seed, then mean and std across seeds; n = clips per row.
+    mats = []
+    for df in dfs:
+        m = np.zeros((len(rows), len(CLASS_NAMES)))
+        for r, p in zip(row_of(df), df["pred"].astype(int)):
+            m[rows.index(r), p] += 1
+        mats.append(m)
+    n = mats[0].sum(1).astype(int)
+    shares = np.array([m / m.sum(1, keepdims=True).clip(min=1) for m in mats])
+    return shares.mean(0), shares.std(0), n
+
+
+def plot_confusion(run_name):
+    # 3x3 confusion, row shares averaged over seeds with their spread.
+    dfs = _seed_preds(run_name)
+    if not dfs:
         print("no predictions.csv for", run_name); return
+    mean, sd, n = _row_shares(dfs, list(range(len(CLASS_NAMES))), lambda d: d["label"].astype(int))
+    rows = [f"{c} ({k})" for c, k in zip(CLASS_NAMES, n)]
+    _heatmap(mean, rows, CLASS_NAMES,
+             "",
+             _fig(f"confusion_{run_name}.png"), xlab="predicted class", ylab="true class (clips)", sd=sd)
+
+
+def plot_emotion_breakdown(run_name):
+    # Original fine emotion vs predicted 3-class, averaged over seeds: breaks the merged classes open.
+    dfs = _seed_preds(run_name)
+    if not dfs:
+        print("no predictions.csv for", run_name); return
+    df = dfs[0]
     emotions = sorted(df["emotion"].unique(),
                       key=lambda e: (CLASS_TO_IDX[EMOTION_TO_CLASS[e]], e))
-    mat = np.zeros((len(emotions), len(CLASS_NAMES)), dtype=int)
-    for _, r in df.iterrows():
-        mat[emotions.index(r["emotion"]), int(r["pred"])] += 1
-    rows = [f"{e} ({EMOTION_TO_CLASS[e][:3]})" for e in emotions]
-    _heatmap(mat, rows, CLASS_NAMES,
-             f"{LABELS.get(_canon(run_name), run_name)}: original emotion to predicted class",
+    mean, sd, n = _row_shares(dfs, emotions, lambda d: d["emotion"])
+    rows = [f"{e}, {EMOTION_TO_CLASS[e][:3]} ({k})" for e, k in zip(emotions, n)]
+    _heatmap(mean, rows, CLASS_NAMES,
+             "",
              _fig(f"confusion_fine_{run_name}.png"),
-             xlab="predicted class", ylab="original emotion")
+             xlab="predicted class", ylab="original emotion (clips)", sd=sd)
     # per-fine-emotion sample distribution (test predictions), for the imbalance analysis
     dist = (df.groupby("emotion").size().rename("count").reset_index())
     dist["class"] = dist["emotion"].map(EMOTION_TO_CLASS)
@@ -262,23 +304,22 @@ def write_summary(run_names, seed=0):
         for r in abl:
             v = _agg_run(r)
             L.append(f"| {LABELS.get(r, r)} | {cell(v,'uf1')} | {cell(v,'uar')} | {cell(v,'acc')} |")
-    rob = [(r, json.load(open(os.path.join(RUNS, r, f"robustness_seed{seed}.json"))))
-           for r in run_names if os.path.exists(os.path.join(RUNS, r, f"robustness_seed{seed}.json"))]
+    rob = [(r, *_robustness(r)) for r in run_names if _robustness(r)[0]]
     if rob:
-        sig = sorted(int(s) for s in rob[0][1])
-        L += ["", "## RQ2 — robustness (pooled UF1 vs key-frame noise σ)", "",
+        sig = rob[0][1]
+        L += ["", f"## RQ2 — robustness (pooled UF1 vs key-frame noise σ, mean ± std over {len(rob[0][2])} seeds)", "",
               "| Variant | " + " | ".join(f"σ={s}" for s in sig) + " |", "|---|" + "---|" * len(sig)]
-        for r, c in rob:
-            L.append(f"| {LABELS.get(r, r)} | " + " | ".join(f"{c[str(s)]['uf1_mean']:.4f}" for s in sig) + " |")
+        for r, _, u in rob:
+            L.append(f"| {LABELS.get(r, r)} | " + " | ".join(f"{m:.4f} ± {d:.4f}" for m, d in zip(u.mean(0), u.std(0))) + " |")
     out = os.path.join(CFG.results_dir, "SUMMARY.md")
     open(out, "w").write("\n".join(L) + "\n")
     print("saved", out)
 
 
-def _histories(run):
+def _histories(run, root=None):
     # Every fold's history, pooled across seeds.
     out = []
-    for sd in _seed_dirs(run):
+    for sd in _seed_dirs(run, root):
         p = os.path.join(sd, "history.json")
         if os.path.exists(p):
             out += list(json.load(open(p)).values())
@@ -313,7 +354,7 @@ def plot_curves_compare(run_names, xmax=120):
                     fontsize=6.5, color=c)
     a1.set_xlim(0, xmax)
     a1.set_xlabel("Epoch")
-    a1.set_ylabel(f"Validation UF1\n(mean of {nf} folds, 95% CI)")
+    a1.set_ylabel("validation UF1")
     a1.legend(loc="lower right")
 
     for r in runs:
@@ -327,7 +368,7 @@ def plot_curves_compare(run_names, xmax=120):
     a2.set_xlim(0, xmax)
     a2.set_ylim(0, None)
     a2.set_xlabel("Epoch")
-    a2.set_ylabel(f"Cross-entropy loss\n(mean of {nf} folds)")
+    a2.set_ylabel("loss")
     style = [plt.Line2D([], [], color="0.35", lw=1.2, label="validation"),
              plt.Line2D([], [], color="0.35", lw=1.0, ls=":", label="training")]
     a2.legend(handles=style, loc="upper left")
@@ -429,7 +470,7 @@ def plot_causalnet_set(run_dir):
     for i, m in enumerate(modes):
         ax.scatter(np.full(n, i), [x["uf1"] for x in met[m]], s=8, color="0.2", zorder=3, alpha=.75)
     ax.set_ylim(0, max(a + b for a, b in zip(means, stds)) * 1.25)
-    ax.set_ylabel(f"Unweighted F1 (mean of {n} seeds)")
+    ax.set_ylabel("UF1")
     _style(ax, modes)
     _save(fig, "rq1_uf1")
 
@@ -443,7 +484,7 @@ def plot_causalnet_set(run_dir):
                color=_colour(m), edgecolor="white", error_kw=dict(lw=.8, ecolor="0.3"),
                label=LABELS.get(_canon(m), m))
     ax.set_xticks(x); ax.set_xticklabels(CLASS_NAMES); ax.set_ylim(0, 1.0)
-    ax.set_ylabel(f"Per-class F1 (mean of {n} seeds)")
+    ax.set_ylabel("per-class F1")
     ax.grid(axis="x", visible=False); ax.legend(loc="upper right")
     _save(fig, "per_class_f1")
 
@@ -463,7 +504,7 @@ def plot_causalnet_set(run_dir):
                color=_colour(m), edgecolor="white", error_kw=dict(lw=.8, ecolor="0.3"),
                label=LABELS.get(_canon(m), m))
     ax.set_xticks(x); ax.set_xticklabels([d.upper() for d in ds]); ax.set_ylim(0, 1.0)
-    ax.set_ylabel(f"Unweighted F1 (mean of {n} seeds)")
+    ax.set_ylabel("UF1")
     ax.grid(axis="x", visible=False); ax.legend(loc="upper right")
     _save(fig, "per_dataset_uf1")
 
@@ -534,6 +575,106 @@ def plot_causalnet_subjects(run_dir):
     _save(fig, "causalnet_subject_accuracy")
 
 
+def plot_selection_contrast(test_dir, nested_dir, mode="shared"):
+    # One CausalNet configuration under two selection rules: what choosing the epoch on the
+    # test subject does to per-subject accuracy.
+    panels = [("Own protocol:\ntest subject picks epoch", test_dir),
+              ("Nested LOSO:\nvalidation picks epoch", nested_dir)]
+    edges = np.linspace(0, 1, 11)
+    fig, axes = plt.subplots(1, 2, figsize=(COL_W, 2.2), sharey=True)
+    for ax, (title, d) in zip(axes, panels):
+        by = {_canon(k): v for k, v in causalnet_subject_acc(d).items()}
+        v = np.array(by[_canon(mode)])
+        ax.hist(v, bins=edges, weights=np.full(len(v), 1 / len(v)), color=_colour(mode),
+                edgecolor="white", lw=0.6)
+        ax.set_title(f"{title}\n{(v >= 1).mean():.0%} of subjects at 1.000", fontsize=7)
+        ax.set_xlabel("per-subject accuracy")
+        ax.set_xlim(0, 1)
+    axes[0].set_ylabel("share of subject-runs")
+    fig.tight_layout()
+    _save(fig, "selection_contrast")
+
+
+def _paired_run_figure(modes, u0, u1, b0, b1, name, before_key, after_key,
+                       ylim=(0, 0.85), fmt="{:.2f}", marks=(), xmax=None, note_x=None,
+                       note_fn=None, title_fn=None, unit="subject", note_bbox=None):
+    """Two runs of the same protocol, seed-paired. Left: each seed's pooled UF1 before -> after,
+    joined so the pairing is visible. Right: where the retained checkpoint came from, both runs.
+    Hollow = before, filled = after, in both panels, so the run is never colour alone.
+      u0/u1: {variant: {seed: uf1}};  b0/b1: {variant: [retained epoch per fold]}.
+    """
+    note_fn = note_fn or (lambda v, after: f"median {np.median(v):.0f}")
+    xmax = xmax or (max(m[0] for m in marks) * 1.2 if marks else None)
+    note_x = note_x if note_x is not None else (marks[0][0] + 5 if marks else 0)
+
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(FULL_W, 2.7),
+                                 gridspec_kw=dict(width_ratios=[1, 1.15]))
+    allx, ally, total = [], [], 0
+    for i, m in enumerate(modes):
+        c = _colour(m)
+        seeds = sorted(set(u0[m]) & set(u1[m]))
+        y0 = np.array([u0[m][s] for s in seeds]); y1 = np.array([u1[m][s] for s in seeds])
+        allx.append(y0); ally.append(y1); total += len(seeds)
+        x0, x1 = i - 0.2, i + 0.2
+        for a, b in zip(y0, y1):
+            a1.plot([x0, x1], [a, b], color=c, lw=0.9, alpha=0.55, zorder=2)
+        a1.scatter(np.full(len(y0), x0), y0, s=16, facecolor="white", edgecolor=c, lw=1.0, zorder=3)
+        a1.scatter(np.full(len(y1), x1), y1, s=16, color=c, edgecolor="white", lw=0.5, zorder=3)
+        for x, y, ha in ((x0, y0, "right"), (x1, y1, "left")):
+            a1.plot([x - 0.07, x + 0.07], [y.mean()] * 2, color="0.15", lw=1.4, zorder=4)
+            a1.text(x + (-0.14 if ha == "right" else 0.14), y.mean(), fmt.format(y.mean()),
+                    ha=ha, va="center", fontsize=7, color="0.15")
+    n = total // len(modes)
+    a1.set_xticks(range(len(modes)))
+    a1.set_xticklabels([_wrap(m, 14) for m in modes])
+    a1.set_xlim(-0.8, len(modes) - 0.35)
+    a1.set_ylim(*ylim)
+    a1.set_ylabel(f"Pooled unweighted F1\n(one line per seed, n={n}; bar = mean)")
+    a1.grid(axis="x", visible=False)
+    if title_fn:
+        a1.set_title(title_fn(np.concatenate(allx), np.concatenate(ally)), fontsize=8, loc="left")
+
+    rng = np.random.default_rng(0)
+    yt, yl = [], []
+    for i, m in enumerate(modes):
+        c = _colour(m)
+        g = (len(modes) - 1 - i) * 1.0
+        for off, vals, filled in ((0.2, b0[m], False), (-0.2, b1[m], True)):
+            y = g + off
+            v = np.asarray(vals)
+            a2.scatter(v, y + rng.uniform(-0.11, 0.11, len(v)), s=2.5, lw=0,
+                       color=c, alpha=0.35 if filled else 0.5, zorder=2)
+            bp = a2.boxplot([v], positions=[y], orientation="horizontal", widths=0.3,
+                            whis=(5, 95), showfliers=False, patch_artist=True, zorder=3)
+            face = (*matplotlib.colors.to_rgb(c), 0.55) if filled else (1, 1, 1, 0.0)
+            bp["boxes"][0].set(facecolor=face, edgecolor=c, lw=1.0)
+            for k in ("whiskers", "caps"):
+                for e in bp[k]:
+                    e.set(color=c, lw=0.9)
+            bp["medians"][0].set(color="0.15", lw=1.4)
+            a2.text(note_x, y, note_fn(v, filled), va="center", fontsize=7, color="0.15",
+                    zorder=5, bbox=note_bbox)
+        yt.append(g); yl.append(_wrap(m, 14))
+    for x, lab in marks:
+        a2.axvline(x, color="0.5", ls=":", lw=0.9)
+        a2.text(x - 2, len(modes) - 0.45, lab, ha="right", va="top", fontsize=7, color="0.4")
+    a2.set_yticks(yt); a2.set_yticklabels(yl)
+    a2.set_ylim(-0.55, len(modes) - 0.45)
+    a2.set_xlim(0, xmax)
+    a2.set_xlabel(f"Epoch of the retained checkpoint, per {unit}\n"
+                  f"({len(b1[modes[0]])} per variant; box = IQR, whiskers = 5th-95th pct)")
+    a2.grid(axis="y", visible=False)
+
+    key = [plt.Line2D([], [], ls="", marker="o", ms=4.5, mfc="white", mec="0.3", mew=1.0,
+                      label=before_key),
+           plt.Line2D([], [], ls="", marker="o", ms=4.5, mfc="0.3", mec="white", mew=0.5,
+                      label=after_key)]
+    fig.legend(handles=key, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.07),
+               handletextpad=0.3, columnspacing=1.5)
+    fig.tight_layout()
+    _save(fig, name)
+
+
 def plot_early_stop_effect(before_dir, after_dir, before_label="patience 40",
                            after_label="no early stop"):
     # Same nested protocol, two training lengths. Left: each seed's pooled UF1 before -> after,
@@ -555,103 +696,125 @@ def plot_early_stop_effect(before_dir, after_dir, before_label="patience 40",
                  if os.path.exists(os.path.join(sd, "history.json"))
                  for h in json.load(open(os.path.join(sd, "history.json"))).values())
 
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(FULL_W, 2.7),
-                                 gridspec_kw=dict(width_ratios=[1, 1.15]))
     rise = total = 0
     print(f"\nearly-stop effect: {os.path.basename(os.path.abspath(before_dir))} -> "
           f"{os.path.basename(os.path.abspath(after_dir))}")
-    for i, m in enumerate(modes):
-        c = _colour(m)
+    for m in modes:
         seeds = sorted(set(u0[m]) & set(u1[m]))
         y0 = np.array([u0[m][s] for s in seeds]); y1 = np.array([u1[m][s] for s in seeds])
-        x0, x1 = i - 0.2, i + 0.2
-        for a, b in zip(y0, y1):
-            a1.plot([x0, x1], [a, b], color=c, lw=0.9, alpha=0.55, zorder=2)
-        a1.scatter(np.full(len(y0), x0), y0, s=16, facecolor="white", edgecolor=c, lw=1.0, zorder=3)
-        a1.scatter(np.full(len(y1), x1), y1, s=16, color=c, edgecolor="white", lw=0.5, zorder=3)
-        for x, y, ha in ((x0, y0, "right"), (x1, y1, "left")):
-            a1.plot([x - 0.07, x + 0.07], [y.mean()] * 2, color="0.15", lw=1.4, zorder=4)
-            a1.text(x + (-0.14 if ha == "right" else 0.14), y.mean(), f"{y.mean():.2f}",
-                    ha=ha, va="center", fontsize=7, color="0.15")
         rise += int((y1 > y0).sum()); total += len(seeds)
         print(f"  {m:16} UF1 {y0.mean():.4f}±{y0.std():.4f} -> {y1.mean():.4f}±{y1.std():.4f}"
               f"  rising {(y1 > y0).sum()}/{len(seeds)}  median retained epoch "
               f"{np.median(b0[m]):.0f} -> {np.median(b1[m]):.0f}  (n={len(seeds)} seeds, "
               f"{len(b0[m])}/{len(b1[m])} subject-runs)")
-    n = total // len(modes)
-    a1.set_xticks(range(len(modes)))
-    a1.set_xticklabels([_wrap(m, 14) for m in modes])
-    a1.set_xlim(-0.8, len(modes) - 0.35)
-    a1.set_ylim(0, 0.85)
-    a1.set_ylabel(f"Pooled unweighted F1\n(one line per seed, n={n}; bar = mean)")
-    a1.grid(axis="x", visible=False)
-    a1.set_title(f"UF1 rises for {rise} of {total} seed pairs", fontsize=8, loc="left")
 
-    rng = np.random.default_rng(0)
-    yt, yl = [], []
-    for i, m in enumerate(modes):
-        c = _colour(m)
-        g = (len(modes) - 1 - i) * 1.0
-        for off, vals, filled in ((0.2, b0[m], False), (-0.2, b1[m], True)):
-            y = g + off
-            v = np.asarray(vals)
-            a2.scatter(v, y + rng.uniform(-0.11, 0.11, len(v)), s=2.5, lw=0,
-                       color=c, alpha=0.35 if filled else 0.5, zorder=2)
-            bp = a2.boxplot([v], positions=[y], orientation="horizontal", widths=0.3,
-                            whis=(5, 95), showfliers=False, patch_artist=True, zorder=3)
-            face = (*matplotlib.colors.to_rgb(c), 0.55) if filled else (1, 1, 1, 0.0)
-            bp["boxes"][0].set(facecolor=face, edgecolor=c, lw=1.0)
-            for k in ("whiskers", "caps"):
-                for e in bp[k]:
-                    e.set(color=c, lw=0.9)
-            bp["medians"][0].set(color="0.15", lw=1.4)
-            med = np.median(v)
-            a2.text(budget + 5, y, f"median {med:.0f}", va="center", fontsize=7, color="0.15")
-        yt.append(g); yl.append(_wrap(m, 14))
-    a2.axvline(budget, color="0.5", ls=":", lw=0.9)
-    a2.text(budget - 2, len(modes) - 0.45, f"{budget}-epoch budget", ha="right", va="top",
-            fontsize=7, color="0.4")
-    a2.set_yticks(yt); a2.set_yticklabels(yl)
-    a2.set_ylim(-0.55, len(modes) - 0.45)
-    a2.set_xlim(0, budget * 1.2)
-    a2.set_xlabel(f"Epoch of the retained checkpoint, per subject\n"
-                  f"({len(b1[modes[0]])} per variant; box = IQR, whiskers = 5th-95th pct)")
-    a2.grid(axis="y", visible=False)
-
-    key = [plt.Line2D([], [], ls="", marker="o", ms=4.5, mfc="white", mec="0.3", mew=1.0,
-                      label=f"{before_label} ({os.path.basename(os.path.abspath(before_dir))})"),
-           plt.Line2D([], [], ls="", marker="o", ms=4.5, mfc="0.3", mec="white", mew=0.5,
-                      label=f"{after_label} ({os.path.basename(os.path.abspath(after_dir))})")]
-    fig.legend(handles=key, loc="upper center", ncol=2, bbox_to_anchor=(0.5, 1.07),
-               handletextpad=0.3, columnspacing=1.5)
-    fig.tight_layout()
-    _save(fig, "early_stop_effect")
+    _paired_run_figure(
+        modes, u0, u1, b0, b1, "early_stop_effect",
+        before_key=f"{before_label} ({os.path.basename(os.path.abspath(before_dir))})",
+        after_key=f"{after_label} ({os.path.basename(os.path.abspath(after_dir))})",
+        marks=[(budget, f"{budget}-epoch budget")],
+        title_fn=lambda a, b: f"UF1 rises for {int((b > a).sum())} of {len(a)} seed pairs")
 
 
-def plot_ablations(run_names, full="dual"):
-    # Removing a component is an effect, not a series: one hue, sorted, against the full model.
-    full = next((r for r in run_names if _canon(r) == full), full)  # tolerate old variant names
-    abl = [r for r in run_names if _canon(r) not in MAIN and _metrics(r)]
-    if not abl or not _metrics(full):
+def _budget_frames(run_dir, run_names):
+    # Pooled UF1 per seed, retained epoch per fold, and the epoch budget, for one MER run.
+    root = _runs_root(run_dir)[0]
+    uf1, best = {}, {}
+    for r in run_names:
+        seeds = _seed_dirs(r, root)
+        u = {os.path.basename(sd): json.load(open(os.path.join(sd, "metrics.json")))["uf1"]
+             for sd in seeds if os.path.exists(os.path.join(sd, "metrics.json"))}
+        if u:
+            uf1[r] = u
+            best[r] = [h["best_epoch"] for h in _histories(r, root)]
+    budget = max((len(h["train_loss"]) for r in uf1 for h in _histories(r, root)), default=0)
+    return uf1, best, budget
+
+
+def plot_budget_effect(long_dir, short_dir, run_names=None, name="budget_effect"):
+    # Same protocol, same seeds, two epoch budgets. Both runs keep the best-validated
+    # checkpoint, so the only way a shorter budget can hurt is by cutting a fold off before
+    # its validation peak. Left: each seed's pooled UF1 at both budgets, joined so the pairing
+    # is visible, on a zero-anchored axis so a null result reads as flat. Right: where the
+    # retained checkpoint actually came from, which is the mechanism behind the left panel.
+    run_names = run_names or MAIN
+    u0, b0, budget_long = _budget_frames(long_dir, run_names)
+    u1, b1, budget_short = _budget_frames(short_dir, run_names)
+    modes = [r for r in run_names if r in u0 and r in u1]
+    if not modes:
+        print("no variant present in both run folders, skipping budget figure")
         return
-    ref = np.mean([m["uf1"] for m in _metrics(full)])
+
+    print(f"\nbudget effect: {os.path.basename(os.path.abspath(long_dir))} ({budget_long} ep) -> "
+          f"{os.path.basename(os.path.abspath(short_dir))} ({budget_short} ep)")
+    for m in modes:
+        seeds = sorted(set(u0[m]) & set(u1[m]))
+        y0 = np.array([u0[m][s] for s in seeds]); y1 = np.array([u1[m][s] for s in seeds])
+        past = np.mean(np.asarray(b0[m]) >= budget_short) * 100
+        print(f"  {m:16} UF1 {y0.mean():.4f}±{y0.std():.4f} -> {y1.mean():.4f}±{y1.std():.4f}"
+              f"  (±1 SD over n={len(seeds)} seeds)  mean change {(y1 - y0).mean():+.4f},"
+              f" largest |change| {np.abs(y1 - y0).max():.4f}, identical "
+              f"{int((y1 == y0).sum())}/{len(seeds)}  median retained epoch "
+              f"{np.median(b0[m]):.0f} -> {np.median(b1[m]):.0f}"
+              f"  ({past:.0f}% of {len(b0[m])} folds retained past epoch {budget_short})")
+
+    def title(a, b):
+        d = b - a
+        return (f"Mean change {d.mean():+.4f} UF1, largest seed shift {np.abs(d).max():.3f}"
+                f"\n({int((d == 0).sum())} of {len(d)} seed pairs identical)")
+
+    def note(v, short):
+        med = f"median {np.median(v):.0f}"
+        return med if short else f"{med} · {np.mean(v >= budget_short) * 100:.0f}% past {budget_short}"
+
+    hi = max(v for m in modes for u in (u0, u1) for v in u[m].values())
+    _paired_run_figure(
+        modes, u0, u1, b0, b1, name,
+        before_key=f"{budget_long}-epoch budget ({os.path.basename(os.path.abspath(long_dir))})",
+        after_key=f"{budget_short}-epoch budget ({os.path.basename(os.path.abspath(short_dir))})",
+        ylim=(0, hi * 1.25), fmt="{:.3f}", unit="fold",
+        marks=[(budget_short, f"{budget_short}-epoch budget")],
+        xmax=budget_long, note_x=budget_long * 0.68, note_fn=note, title_fn=title,
+        note_bbox=dict(facecolor="white", edgecolor="none", alpha=0.75, pad=1.0))
+
+
+def plot_ablations(run_names, full="dual", full_dir=None):
+    # Removing a component is an effect, not a series: one hue, sorted, against the full model.
+    # full_dir: read the full-model reference from another run folder, for the case where the
+    # ablations were run separately from the main variants. Nothing is copied between folders.
+    full_root = _runs_root(full_dir)[0] if full_dir else None
+    ref_names = [os.path.basename(d) for d in
+                 glob.glob(os.path.join(full_root or RUNS, "*")) if os.path.isdir(d)]
+    full = next((r for r in ref_names if _canon(r) == full), full)  # tolerate old variant names
+    abl = [r for r in run_names if _canon(r) not in MAIN and _metrics(r)]
+    ref_m = _metrics(full, full_root)
+    if not abl or not ref_m:
+        return
+    ref = np.mean([m["uf1"] for m in ref_m])
+    ref_n = len(ref_m)
     vals = {r: [m["uf1"] for m in _metrics(r)] for r in abl}
     order = sorted(abl, key=lambda r: np.mean(vals[r]))
     n = len(vals[order[0]])
     y = np.arange(len(order))
+    if full_dir:
+        print(f"ablation reference: {full} from {os.path.basename(os.path.abspath(full_dir))} "
+              f"(UF1 {ref:.4f}, n={ref_n} seeds)")
 
-    fig, ax = plt.subplots(figsize=(COL_W, 0.55 * len(order) + 1.2))
+    fig, ax = plt.subplots(figsize=(COL_W, 0.55 * len(order) + 1.45))
     ax.barh(y, [np.mean(vals[r]) for r in order],
             xerr=[np.std(vals[r]) for r in order], capsize=3,
             color=ABLATION_COLOR, edgecolor="white", error_kw=dict(lw=1, ecolor="0.3"))
     for i, r in enumerate(order):
         ax.scatter(vals[r], np.full(n, i), s=8, color="0.2", zorder=3, alpha=0.75)
     ax.axvline(ref, color=_colour(full), lw=1.2, ls="--", zorder=4)
-    ax.text(ref, len(order) - 0.35, f" {LABELS.get(full, full)} ({ref:.3f})",
+    ax.text(ref, len(order) - 0.3, f" {LABELS.get(_canon(full), full)} ({ref:.3f})",
             color=_colour(full), fontsize=7, va="bottom")
     ax.set_yticks(y); ax.set_yticklabels([_wrap(r, 18) for r in order])
-    ax.set_xlim(0, max(ref, max(np.mean(vals[r]) for r in order)) * 1.35)
-    ax.set_xlabel(f"Unweighted F1 (mean of {n} seeds)")
+    hi = max([ref] + [np.mean(vals[r]) + np.std(vals[r]) for r in order] +
+             [max(vals[r]) for r in order])
+    ax.set_xlim(0, hi * 1.3)
+    ax.set_ylim(-0.6, len(order) - 0.15)
+    ax.set_xlabel("UF1")
     ax.grid(axis="y", visible=False)
     fig.tight_layout()
     _save(fig, "ablations")
@@ -674,7 +837,7 @@ def plot_rq1(run_names):
     for i, r in enumerate(runs):
         ax.scatter(np.full(n, i), vals[r], s=8, color="0.2", zorder=3, alpha=0.75)
     ax.set_ylim(0, max(m + s for m, s in zip(means, stds)) * 1.3)
-    ax.set_ylabel(f"Unweighted F1 (mean of {n} seeds)")
+    ax.set_ylabel("UF1")
     _style(ax, runs)
     _save(fig, "rq1_uf1")
 
@@ -699,7 +862,7 @@ def plot_per_class(run_names):
                    error_kw=dict(lw=0.8, ecolor="0.3"), label=LABELS.get(r, r))
     ax.set_xticks(x); ax.set_xticklabels(CLASS_NAMES)
     ax.set_ylim(0, 1.0)
-    ax.set_ylabel(f"Per-class F1 (mean of {n} seeds)")
+    ax.set_ylabel("per-class F1")
     ax.grid(axis="x", visible=False)
     ax.legend(loc="upper right", ncol=1)
     _save(fig, "per_class_f1")
@@ -734,7 +897,7 @@ def plot_per_dataset(run_names, datasets=("casme2", "samm")):
                    error_kw=dict(lw=0.8, ecolor="0.3"), label=LABELS.get(r, r))
     ax.set_xticks(x); ax.set_xticklabels([d.upper() for d in datasets])
     ax.set_ylim(0, 0.75)
-    ax.set_ylabel(f"Unweighted F1 (mean of {n} seeds)")
+    ax.set_ylabel("UF1")
     ax.grid(axis="x", visible=False)
     ax.legend(loc="upper right")
     _save(fig, "per_dataset_uf1")
@@ -758,7 +921,7 @@ def plot_seed_deltas(run_names, reference="dual"):
     ax.set_xlim(-0.5, len(others) - 0.3)
     ax.set_xticks(range(len(others)))
     ax.set_xticklabels([_wrap(r) for r in others])
-    ax.set_ylabel(f"{LABELS.get(reference, reference)}\nminus control (UF1, per seed)")
+    ax.set_ylabel("dual-path minus control (UF1)")
     ax.grid(axis="x", visible=False)
     _save(fig, "seed_deltas")
 
@@ -774,6 +937,18 @@ if __name__ == "__main__":
     ap.add_argument("--early-stop-baseline", metavar="RUN_DIR",
                     help="With --causalnet: an earlier CausalNet run on the same protocol but "
                          "with early stopping; adds early_stop_effect.png comparing the two.")
+    ap.add_argument("--selection-baseline", metavar="RUN_DIR",
+                    help="With --causalnet: the same architecture under its own protocol (epoch "
+                         "chosen on the test subject); adds selection_contrast.png.")
+    ap.add_argument("--ablation-reference-dir", metavar="RUN_DIR",
+                    help="Read the full-model reference line for ablations.png from another run "
+                         "folder, for when the ablations were run separately from the main "
+                         "variants. Nothing is copied between folders.")
+    ap.add_argument("--ablation-reference", default="dual", metavar="VARIANT",
+                    help="Variant used as the ablation reference (default: dual).")
+    ap.add_argument("--budget-baseline", metavar="RUN_DIR",
+                    help="An earlier run of the same protocol with a longer epoch budget; adds "
+                         "budget_effect.png comparing it seed-for-seed with --run-dir.")
     ap.add_argument("--curves", action="store_true")
     ap.add_argument("--degradation", action="store_true")
     ap.add_argument("--confusion", action="store_true")
@@ -787,6 +962,8 @@ if __name__ == "__main__":
         plot_causalnet_set(a.run_dir)
         if a.early_stop_baseline:
             plot_early_stop_effect(a.early_stop_baseline, a.run_dir)
+        if a.selection_baseline:
+            plot_selection_contrast(a.selection_baseline, a.run_dir)
         raise SystemExit(0)
     if a.run_dir:
         set_run_dir(a.run_dir)
@@ -804,7 +981,11 @@ if __name__ == "__main__":
     plot_seed_deltas(main)
     plot_curves_compare(main)
     plot_best_epoch(main)
-    plot_ablations(runs)
+    plot_ablations(runs, full=a.ablation_reference, full_dir=a.ablation_reference_dir)
+    if a.budget_baseline:
+        if not a.run_dir:
+            raise SystemExit("--budget-baseline needs --run-dir (the shorter-budget run)")
+        plot_budget_effect(a.budget_baseline, a.run_dir, run_names=main)
     for r in runs:
         if a.all or a.curves:
             plot_learning_curves(r)
