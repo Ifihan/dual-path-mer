@@ -595,6 +595,48 @@ def plot_selection_contrast(test_dir, nested_dir, mode="shared"):
     _save(fig, "selection_contrast")
 
 
+def _cn_uf1(run_dir):
+    # {variant: [composite UF1 per seed]} from CausalNet's own CausalNet.xlsx output.
+    out = {}
+    for d in _cn_seed_dirs(run_dir):
+        x = pd.read_excel(os.path.join(d, "CausalNet.xlsx"), header=None)
+        mode = _canon(os.path.basename(d).rsplit("_seed", 1)[0])
+        out.setdefault(mode, []).append(float(x.iloc[1][list(x.iloc[0]).index("all_uf1")]))
+    return out
+
+
+def _prop_uf1(run_dir, suffix=""):
+    runs, _ = _runs_root(run_dir)
+    return {v: [m["uf1"] for m in _metrics(v + suffix, runs)] for v in MAIN
+            if _metrics(v + suffix, runs)}
+
+
+def plot_protocol_effect(cn_test, cn_nested, prop_test, prop_nested):
+    # Both systems under both selection rules; one line per attention configuration.
+    panels = [("CausalNet", _cn_uf1(cn_test), _cn_uf1(cn_nested)),
+              ("Proposed model", _prop_uf1(prop_test, "_testsel"), _prop_uf1(prop_nested))]
+    fig, axes = plt.subplots(1, 2, figsize=(COL_W, 2.4), sharey=True)
+    for ax, (title, before, after) in zip(axes, panels):
+        for v in MAIN:
+            if v not in before or v not in after:
+                continue
+            c = _colour(v)
+            for x, vals in ((0, before[v]), (1, after[v])):
+                ax.scatter(np.full(len(vals), x), vals, s=6, color=c, alpha=0.35, lw=0, zorder=2)
+            ax.plot([0, 1], [np.mean(before[v]), np.mean(after[v])], color=c, lw=1.4, marker="o",
+                    ms=3.5, zorder=3, label=LABELS.get(v, v))
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(["test subject\npicks epoch", "nested\nLOSO"])
+        ax.set_xlim(-0.35, 1.35)
+        ax.set_title(title, fontsize=8)
+        ax.grid(axis="x", visible=False)
+    axes[0].set_ylabel("UF1")
+    fig.tight_layout()
+    fig.legend(*axes[1].get_legend_handles_labels(), loc="lower center", bbox_to_anchor=(0.5, 1.0),
+               ncol=1, frameon=False, fontsize=6.5)
+    _save(fig, "protocol_effect")
+
+
 def _paired_run_figure(modes, u0, u1, b0, b1, name, before_key, after_key,
                        ylim=(0, 0.85), fmt="{:.2f}", marks=(), xmax=None, note_x=None,
                        note_fn=None, title_fn=None, unit="subject", note_bbox=None):
@@ -895,7 +937,7 @@ def plot_per_dataset(run_names, datasets=("casme2", "samm")):
         b = ax.bar(x + off, mean, w * 0.9, yerr=std, capsize=2,
                    color=_colour(r), edgecolor="white",
                    error_kw=dict(lw=0.8, ecolor="0.3"), label=LABELS.get(r, r))
-    ax.set_xticks(x); ax.set_xticklabels([d.upper() for d in datasets])
+    ax.set_xticks(x); ax.set_xticklabels([{"casme2": "CASME II"}.get(d, d.upper()) for d in datasets])
     ax.set_ylim(0, 0.75)
     ax.set_ylabel("UF1")
     ax.grid(axis="x", visible=False)
@@ -940,6 +982,10 @@ if __name__ == "__main__":
     ap.add_argument("--selection-baseline", metavar="RUN_DIR",
                     help="With --causalnet: the same architecture under its own protocol (epoch "
                          "chosen on the test subject); adds selection_contrast.png.")
+    ap.add_argument("--protocol-effect", nargs=4,
+                    metavar=("CN_TEST", "CN_NESTED", "PROP_TEST", "PROP_NESTED"),
+                    help="Both systems under both selection rules; writes protocol_effect.png "
+                         "into PROP_TEST/figures.")
     ap.add_argument("--ablation-reference-dir", metavar="RUN_DIR",
                     help="Read the full-model reference line for ablations.png from another run "
                          "folder, for when the ablations were run separately from the main "
@@ -954,6 +1000,10 @@ if __name__ == "__main__":
     ap.add_argument("--confusion", action="store_true")
     ap.add_argument("--breakdown", action="store_true")
     a = ap.parse_args()
+    if a.protocol_effect:
+        FIGDIR = os.path.join(os.path.abspath(a.protocol_effect[2]), "figures")
+        plot_protocol_effect(*a.protocol_effect)
+        raise SystemExit(0)
     if a.causalnet:
         if not a.run_dir:
             raise SystemExit("--causalnet needs --run-dir")
