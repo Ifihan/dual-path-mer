@@ -4,9 +4,10 @@
 # halts once it reaches 1.0, exactly as CausalNet's released code does.
 # Writes to results/runs/<variant>_testsel/ and checkpoints/<variant>_testsel/, so the
 # nested-LOSO checkpoints that E6 reads are never touched.
-# Usage:  bash run_e5.sh              (120 epochs, 5 seeds)
-#         SEEDS=1 bash run_e5.sh      (smoke test)
+# Usage:  bash scripts/run_e5.sh              (120 epochs, 5 seeds)
+#         SEEDS=1 bash scripts/run_e5.sh      (smoke test)
 set -e
+cd "$(dirname "$0")/.."   # run from the repo root, wherever it is called from
 
 export MER_DATA_ROOT="${MER_DATA_ROOT:-$HOME/mer_project}"
 export MER_LANDMARK_MODEL="${MER_LANDMARK_MODEL:-$MER_DATA_ROOT/shape_predictor_68_face_landmarks.dat}"

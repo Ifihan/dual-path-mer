@@ -17,7 +17,7 @@ evaluate.py      pooled ACC/WAR/UAR/WF1/UF1 + confusion + per-class
 robustness.py    RQ2: clamped-Gaussian key-frame perturbation of saved checkpoints
 analysis.py      summary tables and figures for a run folder
 diagrams.py      report diagrams (dataset sample, architecture overview)
-run_preprocess.sh, run_e1a.sh, run_e1b.sh, run_e5.sh, run_e6.sh   experiment scripts
+scripts/         experiment scripts: run_preprocess.sh, run_e1a.sh, run_e1b.sh, run_e5.sh, run_e6.sh
 CausalNet/       retrofitted CausalNet repo (nested LOSO); gitignored, not part of this repo
 ```
 
@@ -32,16 +32,16 @@ The scripts default `MER_DATA_ROOT` to `$HOME/mer_project` and `MER_LANDMARK_MOD
 `$MER_DATA_ROOT/shape_predictor_68_face_landmarks.dat`. Set `PY` to choose the interpreter.
 
 ## Run
-Run on one GPU, in this order:
+Run on one GPU, in this order (each script moves to the repo root itself):
 ```bash
-bash run_preprocess.sh   # one-time: build the optical-flow cache in cache/
-bash run_e1a.sh          # E1a: shared, dual, shared_matched
-bash run_e1b.sh          # E1b ablations: dual_learnedpool, dual_uniformgrid, dual_nofusion
-bash run_e5.sh           # E5: same three variants, epoch selected on the test subject
-bash run_e6.sh           # E6 (RQ2): key-frame noise on the E1a checkpoints; run after run_e1a.sh
+bash scripts/run_preprocess.sh   # one-time: build the optical-flow cache in cache/
+bash scripts/run_e1a.sh          # E1a: shared, dual, shared_matched
+bash scripts/run_e1b.sh          # E1b ablations: dual_learnedpool, dual_uniformgrid, dual_nofusion
+bash scripts/run_e5.sh           # E5: same three variants, epoch selected on the test subject
+bash scripts/run_e6.sh           # E6 (RQ2): key-frame noise on the E1a checkpoints; run after scripts/run_e1a.sh
 ```
 The training scripts default to 120 epochs, 5 seeds and no early stopping; override with
-`EPOCHS=... SEEDS=...`. `run_e6.sh` takes `SEEDS` and `DRAWS` (default 3 noise draws,
+`EPOCHS=... SEEDS=...`. `scripts/run_e6.sh` takes `SEEDS` and `DRAWS` (default 3 noise draws,
 sigma 0/10/20/30 frames).
 
 Single runs go through `train.py`:
