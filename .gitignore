@@ -28,8 +28,7 @@ figures/
 *.txt
 *.log
 # Run output folders (code and README only are versioned)
-mer_on_*/
-causalnet_on_*/
+runs/
 
 # Notes: not versioned
 *.md

@@ -970,7 +970,7 @@ def plot_seed_deltas(run_names, reference="dual"):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run-dir", help="Run folder, e.g. mer_on_nested_loso_converged_20260914. "
+    ap.add_argument("--run-dir", help="Run folder, e.g. runs/mer_on_nested_loso_120ep_main_20260922. "
                                       "Defaults to the live results/ directory.")
     ap.add_argument("--runs", nargs="+", default=["shared", "dual", "shared_matched"])
     ap.add_argument("--all", action="store_true", help="Every figure this run supports.")
