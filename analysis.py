@@ -28,18 +28,14 @@ plt.rcParams.update({
     "legend.frameon": False,
 })
 
-# One colour per series, held constant across every figure so the mapping is learned once.
-# Blue/orange/grey: the contribution advances, the baseline sits cool, the control recedes.
-# Validated all-pairs (worst normal-vision dE 17.6, CVD 10.1). The grey is stepped light
-# enough to stay separable from the blue in greyscale, since no hatch backs it up.
+# One colour per variant, the same in every figure (colourblind- and greyscale-safe).
 SERIES_COLORS = {"shared": "#1565c0", "dual": "#eb6834", "shared_matched": "#7c7c7c"}
 # Ablations are not a series, so they share one hue and are read against a reference line.
 ABLATION_COLOR = "#5b8ca8"
 
 
 def _runs_root(run_dir):
-    # -> (results/runs, results) for an archived run folder, or the folder itself if it is
-    # already a results base. Used to read a second run without disturbing the globals.
+    # Returns (runs dir, results dir) for a run folder, without touching the globals.
     path = os.path.abspath(run_dir)
     inner = os.path.join(path, "results")
     base = inner if os.path.isdir(os.path.join(inner, "runs")) else path
@@ -163,8 +159,7 @@ def _robustness(run):
 
 
 def plot_degradation(run_names):
-    # RQ2. Left: UF1 as key-frame noise grows. Right: the drop from each seed's own clean score,
-    # which is the robustness question itself. Band = 95% interval of the mean across seeds.
+    # RQ2: UF1 vs key-frame noise (left) and drop from each seed's clean score (right).
     have = [(r, *_robustness(r)) for r in run_names if _robustness(r)[0]]
     if not have:
         print("no robustness sweeps in this run, skipping degradation plot")
@@ -195,8 +190,7 @@ def load_predictions(run_name, seed=0):
 
 
 def _heatmap(mat, row_labels, col_labels, title, path, row_norm=True, xlab=None, ylab=None, sd=None):
-    # Cells carry the row share and the raw count, so the annotation matches the colour.
-    # With sd, mat is already a mean row share and the cell shows its spread across seeds.
+    # Cells show row share and count; with sd, the mean share and its spread across seeds.
     mat = np.asarray(mat, dtype=float)
     norm = mat if sd is not None else (mat / mat.sum(1, keepdims=True).clip(min=1) if row_norm else mat)
     fig, ax = plt.subplots(figsize=(1.6 + 0.8 * len(col_labels), 1.3 + 0.55 * len(row_labels)))
@@ -410,8 +404,7 @@ def _cn_dataset(subj):
 
 
 def _cn_seed_dirs(run_dir):
-    # Seed folders sit at results/<mode>_seed<N>/, or one level deeper when a run groups
-    # them under a sub-folder (e.g. results/nostop/<mode>_seed<N>/).
+    # Finds results/<mode>_seed<N>/ folders, also one sub-folder deeper.
     base = os.path.join(os.path.abspath(run_dir), "results")
     dirs = [d for d in glob.glob(os.path.join(base, "*_seed*")) if os.path.isdir(d)]
     if not dirs:
@@ -551,8 +544,7 @@ def causalnet_subject_acc(run_dir):
 
 
 def plot_causalnet_subjects(run_dir):
-    # Per-subject accuracy is the only per-unit signal these runs keep. The pile-up at 1.000
-    # is what the selection rule produces, so show the whole distribution, not a mean.
+    # Distribution of per-subject accuracy for a CausalNet run.
     by_mode = causalnet_subject_acc(run_dir)
     if not by_mode:
         print("no *_acc.txt found, skipping CausalNet subject plot")
@@ -576,8 +568,7 @@ def plot_causalnet_subjects(run_dir):
 
 
 def plot_selection_contrast(test_dir, nested_dir, mode="shared"):
-    # One CausalNet configuration under two selection rules: what choosing the epoch on the
-    # test subject does to per-subject accuracy.
+    # Per-subject accuracy for one CausalNet variant under both selection rules.
     panels = [("Own protocol:\ntest subject picks epoch", test_dir),
               ("Nested LOSO:\nvalidation picks epoch", nested_dir)]
     edges = np.linspace(0, 1, 11)
@@ -640,11 +631,7 @@ def plot_protocol_effect(cn_test, cn_nested, prop_test, prop_nested):
 def _paired_run_figure(modes, u0, u1, b0, b1, name, before_key, after_key,
                        ylim=(0, 0.85), fmt="{:.2f}", marks=(), xmax=None, note_x=None,
                        note_fn=None, title_fn=None, unit="subject", note_bbox=None):
-    """Two runs of the same protocol, seed-paired. Left: each seed's pooled UF1 before -> after,
-    joined so the pairing is visible. Right: where the retained checkpoint came from, both runs.
-    Hollow = before, filled = after, in both panels, so the run is never colour alone.
-      u0/u1: {variant: {seed: uf1}};  b0/b1: {variant: [retained epoch per fold]}.
-    """
+    """Seed-paired UF1 and retained epoch for two runs. u: {variant: {seed: uf1}}, b: {variant: [epochs]}."""
     note_fn = note_fn or (lambda v, after: f"median {np.median(v):.0f}")
     xmax = xmax or (max(m[0] for m in marks) * 1.2 if marks else None)
     note_x = note_x if note_x is not None else (marks[0][0] + 5 if marks else 0)
@@ -719,9 +706,7 @@ def _paired_run_figure(modes, u0, u1, b0, b1, name, before_key, after_key,
 
 def plot_early_stop_effect(before_dir, after_dir, before_label="patience 40",
                            after_label="no early stop"):
-    # Same nested protocol, two training lengths. Left: each seed's pooled UF1 before -> after,
-    # joined so the pairing is visible. Right: where the retained checkpoint came from.
-    # Hollow = before, filled = after, in both panels, so the run is never colour alone.
+    # Two runs differing only in early stopping: per-seed UF1 and retained epoch.
     from evaluate import compute_metrics
     runs = []
     for d in (before_dir, after_dir):
@@ -774,11 +759,7 @@ def _budget_frames(run_dir, run_names):
 
 
 def plot_budget_effect(long_dir, short_dir, run_names=None, name="budget_effect"):
-    # Same protocol, same seeds, two epoch budgets. Both runs keep the best-validated
-    # checkpoint, so the only way a shorter budget can hurt is by cutting a fold off before
-    # its validation peak. Left: each seed's pooled UF1 at both budgets, joined so the pairing
-    # is visible, on a zero-anchored axis so a null result reads as flat. Right: where the
-    # retained checkpoint actually came from, which is the mechanism behind the left panel.
+    # Left: per-seed UF1 at both epoch budgets. Right: best-epoch distribution.
     run_names = run_names or MAIN
     u0, b0, budget_long = _budget_frames(long_dir, run_names)
     u1, b1, budget_short = _budget_frames(short_dir, run_names)
@@ -821,9 +802,7 @@ def plot_budget_effect(long_dir, short_dir, run_names=None, name="budget_effect"
 
 
 def plot_ablations(run_names, full="dual", full_dir=None):
-    # Removing a component is an effect, not a series: one hue, sorted, against the full model.
-    # full_dir: read the full-model reference from another run folder, for the case where the
-    # ablations were run separately from the main variants. Nothing is copied between folders.
+    # Ablations against the full model; full_dir reads that reference from another run.
     full_root = _runs_root(full_dir)[0] if full_dir else None
     ref_names = [os.path.basename(d) for d in
                  glob.glob(os.path.join(full_root or RUNS, "*")) if os.path.isdir(d)]

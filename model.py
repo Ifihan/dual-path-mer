@@ -1,9 +1,4 @@
-"""TwoPhaseMER: shared encoder + AU positioning + phase attention (shared/dual) + fusion.
-
-Input per sample: (2, 3, 28, 28) = [contraction, relaxation] x [u, v, strain] x 28x28.
-The encoder, AU positioning, and cross-phase fusion are held fixed across variants; the
-only thing that changes between baseline and contribution is the phase-attention stage.
-"""
+"""TwoPhaseMER on (2, 3, 28, 28) flow input; only the phase-attention stage differs between variants."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

@@ -1,9 +1,4 @@
-"""Report diagrams drawn from real data: a dataset sample and the architecture overview.
-
-Only CASME II subject 17, clip EP02_11 is shown. It is the clip in Figure 2 of the CASME II
-paper (Yan et al., 2014: AU 4+9 with AU 17, 245 ms, apex near 110 ms), whose participant gave
-written consent to publication of her photograph. SAMM participant images are not shown: its
-release agreement allows them only with MMU approval and a consent list not held here.
+"""Report diagrams: dataset sample (CASME II sub17 EP02_11 only, consented; no SAMM faces) and architecture.
 
 Usage:  python diagrams.py
 Writes: docs/AAAI_Press_LaTeX_Template/images/{dataset_sample,architecture}.png

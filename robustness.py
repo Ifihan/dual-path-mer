@@ -1,8 +1,4 @@
-"""RQ2 robustness: perturb key-frame indices with clamped Gaussian noise, measure degradation.
-
-Loads the trained per-fold checkpoints, recomputes phase flow at perturbed onset/apex/offset
-indices, and reports how pooled UF1/UAR degrade as sigma grows. Never touches training.
-"""
+"""RQ2: re-evaluate saved checkpoints with Gaussian noise on the key-frame indices."""
 import os
 import json
 import argparse

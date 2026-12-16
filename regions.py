@@ -1,10 +1,4 @@
-"""Fixed AU regions as grid masks over the aligned face, plus a uniform-grid ablation.
-
-All faces are aligned to one canonical template (eyes at 35%/65% width, 38% height), so a
-single fixed set of regions applies to every sample. Boxes are given as fractions
-(x0, y0, x1, y1) of the aligned face and rasterised onto the flow grid. Each region is
-anchored to FACS Action Units that drive micro-expressions.
-"""
+"""Fixed FACS AU regions (face-fraction boxes on the aligned face) as grid masks, plus a uniform-grid ablation."""
 import numpy as np
 
 # name: (x0, y0, x1, y1) in [0,1] face-fraction, with the FACS AU it anchors.
