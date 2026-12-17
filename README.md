@@ -1,4 +1,4 @@
-# Phase-Disentangled Attention for Micro-Expression Recognition
+# Key-Frame and Motion Location Based Micro-Expression Recognition: Dual-Path Attention for Robustness to Key-Frame Errors
 
 Does giving the two phases of a micro-expression (onset to apex, apex to offset) their own
 attention improve recognition? Shared vs dual-path attention over 11 FACS AU regions, on
